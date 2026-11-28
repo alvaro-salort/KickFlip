@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>KickFlip Now Playing</title>
+    <script>
+      (function () {
+        const tok = encodeURIComponent(new URLSearchParams(location.search).get('token') || '');
+        const link = document.createElement('link');
+        link.rel = 'stylesheet';
+        link.href = '/assets/nowplaying.css?token=' + tok;
+        document.head.appendChild(link);
+      })();
+    </script>
+  </head>
+  <body>
+    <article id="np-card" class="np-card is-hidden">
+      <img id="np-cover" class="np-cover" alt="" />
+      <div class="np-info">
+        <div id="np-title" class="np-title">Sin canción</div>
+        <div id="np-artist" class="np-artist"></div>
+        <div id="np-requester" class="np-requester"></div>
+      </div>
+      <div class="eq" aria-hidden="true">
+        <span></span><span></span><span></span>
+      </div>
+    </article>
+    <script>
+      (function () {
+        const tok = encodeURIComponent(new URLSearchParams(location.search).get('token') || '');
+        const load = (src) =>
+          new Promise((resolve) => {
+            const s = document.createElement('script');
+            s.src = src + '?token=' + tok;
+            s.onload = resolve;
+            document.body.appendChild(s);
+          });
+        load('/assets/common.js').then(() => load('/assets/nowplaying.js'));
+      })();
+    </script>
+  </body>
+</html>

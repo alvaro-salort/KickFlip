@@ -1,0 +1,47 @@
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  font-family: 'Space Grotesk', 'Segoe UI', system-ui, sans-serif;
+}
+
+.goal-wrap {
+  margin: 12px;
+  padding: 14px 16px;
+  background: rgba(11, 14, 15, 0.92);
+  border: 1px solid #263038;
+  border-radius: 10px;
+  color: #f3f6f4;
+  --accent: #53fc18;
+}
+
+.goal-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin-bottom: 10px;
+  font-weight: 700;
+  font-size: 1rem;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+}
+
+.goal-track {
+  height: 16px;
+  border-radius: 999px;
+  background: #191f24;
+  overflow: hidden;
+  border: 1px solid #2c3842;
+}
+
+.goal-fill {
+  height: 100%;
+  width: 0%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}

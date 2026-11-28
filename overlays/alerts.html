@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>KickFlip Alerts</title>
+    <script>
+      (function () {
+        const tok = encodeURIComponent(new URLSearchParams(location.search).get('token') || '');
+        const link = document.createElement('link');
+        link.rel = 'stylesheet';
+        link.href = '/assets/alerts.css?token=' + tok;
+        document.head.appendChild(link);
+      })();
+    </script>
+  </head>
+  <body>
+    <svg width="0" height="0" style="position: absolute; pointer-events: none" aria-hidden="true">
+      <defs>
+        <filter id="kf-aerosol-mist" x="-60%" y="-90%" width="220%" height="280%">
+          <feGaussianBlur in="SourceGraphic" stdDeviation="3.2" result="soft" />
+          <feTurbulence
+            type="fractalNoise"
+            baseFrequency="0.14"
+            numOctaves="3"
+            seed="11"
+            result="sprayGrain"
+          />
+          <feDisplacementMap
+            in="soft"
+            in2="sprayGrain"
+            scale="7.5"
+            xChannelSelector="R"
+            yChannelSelector="G"
+            result="dispersed"
+          />
+          <feGaussianBlur in="dispersed" stdDeviation="1.1" />
+        </filter>
+
+        <filter id="kf-aerosol-edge" x="-25%" y="-40%" width="150%" height="180%">
+          <feTurbulence
+            type="fractalNoise"
+            baseFrequency="0.09"
+            numOctaves="2"
+            seed="5"
+            result="edgeNoise"
+          />
+          <feDisplacementMap
+            in="SourceGraphic"
+            in2="edgeNoise"
+            scale="1.8"
+            xChannelSelector="R"
+            yChannelSelector="G"
+          />
+        </filter>
+      </defs>
+    </svg>
+
+    <main id="alert-stage" class="stage" aria-live="polite"></main>
+    <canvas id="kf-spray-canvas" class="kf-spray-canvas" aria-hidden="true"></canvas>
+
+    <script>
+      (function () {
+        const tok = encodeURIComponent(new URLSearchParams(location.search).get('token') || '');
+        const load = (src) =>
+          new Promise((resolve) => {
+            const s = document.createElement('script');
+            s.src = src + '?token=' + tok;
+            s.onload = resolve;
+            document.body.appendChild(s);
+          });
+        load('/assets/common.js').then(() => load('/assets/alerts.js'));
+      })();
+    </script>
+  </body>
+</html>

@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>KickFlip Chat</title>
+    <script>
+      (function () {
+        const tok = encodeURIComponent(new URLSearchParams(location.search).get('token') || '');
+        const link = document.createElement('link');
+        link.rel = 'stylesheet';
+        link.href = '/assets/chat.css?token=' + tok;
+        document.head.appendChild(link);
+      })();
+    </script>
+  </head>
+  <body>
+    <ul id="chat-list" class="chat-list" aria-live="polite"></ul>
+    <script>
+      (function () {
+        const tok = encodeURIComponent(new URLSearchParams(location.search).get('token') || '');
+        const load = (src) =>
+          new Promise((resolve) => {
+            const s = document.createElement('script');
+            s.src = src + '?token=' + tok;
+            s.onload = resolve;
+            document.body.appendChild(s);
+          });
+        load('/assets/common.js').then(() => load('/assets/chat.js'));
+      })();
+    </script>
+  </body>
+</html>

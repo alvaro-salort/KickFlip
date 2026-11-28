@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>KickFlip Goals</title>
+    <script>
+      (function () {
+        const tok = encodeURIComponent(new URLSearchParams(location.search).get('token') || '');
+        const link = document.createElement('link');
+        link.rel = 'stylesheet';
+        link.href = '/assets/goals.css?token=' + tok;
+        document.head.appendChild(link);
+      })();
+    </script>
+  </head>
+  <body>
+    <section class="goal-wrap">
+      <div class="goal-top">
+        <span id="goal-title">Meta</span>
+        <span id="goal-numbers" class="tabular">0 / 100</span>
+      </div>
+      <div class="goal-track">
+        <div id="goal-fill" class="goal-fill"></div>
+      </div>
+    </section>
+    <script>
+      (function () {
+        const tok = encodeURIComponent(new URLSearchParams(location.search).get('token') || '');
+        const load = (src) =>
+          new Promise((resolve) => {
+            const s = document.createElement('script');
+            s.src = src + '?token=' + tok;
+            s.onload = resolve;
+            document.body.appendChild(s);
+          });
+        load('/assets/common.js').then(() => load('/assets/goals.js'));
+      })();
+    </script>
+  </body>
+</html>

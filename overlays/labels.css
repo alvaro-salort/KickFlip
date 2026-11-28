@@ -1,0 +1,32 @@
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  font-family: 'Space Grotesk', 'Segoe UI', system-ui, sans-serif;
+}
+
+.label-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin: 8px;
+  padding: 10px 14px;
+  background: rgba(11, 14, 15, 0.92);
+  border: 1px solid #263038;
+  border-left: 3px solid #53fc18;
+  border-radius: 8px;
+  color: #f3f6f4;
+}
+
+.caption {
+  font-size: 0.85rem;
+  color: #b7c2bc;
+}
+
+.value {
+  font-size: 1rem;
+  font-weight: 700;
+  color: #53fc18;
+  font-variant-numeric: tabular-nums;
+}
