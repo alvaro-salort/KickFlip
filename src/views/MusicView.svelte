@@ -1,0 +1,333 @@
+<script lang="ts">
+  import { untrack } from 'svelte';
+  import NavIcon from '../components/NavIcon.svelte';
+  import { api } from '../lib/api';
+  import { t } from '../lib/i18n';
+  import type { AppConfig, ChatRole, MusicConfig, MusicSnapshot } from '../lib/types';
+
+  interface Props {
+    config: AppConfig;
+    music: MusicSnapshot | null;
+    onSave: (next: AppConfig) => Promise<void>;
+    onUpdateMusic: (next: MusicSnapshot) => void;
+    onNotify: (msg: string) => void;
+  }
+
+  let { config, music, onSave, onUpdateMusic, onNotify }: Props = $props();
+  let musicCfg = $state<MusicConfig>(untrack(() => $state.snapshot(config.music)));
+  let songInput = $state('');
+  let adding = $state(false);
+  let showAdvanced = $state(false);
+
+  async function save(): Promise<void> {
+    await onSave({ ...$state.snapshot(config), music: $state.snapshot(musicCfg) });
+  }
+
+  async function addSong(e: Event): Promise<void> {
+    e.preventDefault();
+    const q = songInput.trim();
+    if (!q) return;
+    adding = true;
+    try {
+      const updated = await api.addMusicRequest(q);
+      onUpdateMusic(updated);
+      songInput = '';
+    } catch (err) {
+      onNotify(String(err));
+    } finally {
+      adding = false;
+    }
+  }
+
+  async function skip(): Promise<void> {
+    onUpdateMusic(await api.skipMusicTrack());
+  }
+
+  async function togglePlay(): Promise<void> {
+    if (!music) return;
+    onUpdateMusic(await api.setMusicPlaying(!music.requestPlaying));
+  }
+
+  async function removeTrack(id: string): Promise<void> {
+    onUpdateMusic(await api.removeMusicTrack(id));
+  }
+
+  async function clearAll(): Promise<void> {
+    onUpdateMusic(await api.clearMusicQueue());
+  }
+</script>
+
+<section class="view">
+  <div class="view-header">
+    <div>
+      <h1>{t('music.title')}</h1>
+      <p class="muted">{t('music.subtitle')}</p>
+    </div>
+    <button type="button" class="btn btn-primary" onclick={save}>Guardar Música</button>
+  </div>
+
+  <div class="grid-two" class:is-expanded={showAdvanced}>
+    <div class="panel stack">
+      <h2>{t('music.nowPlaying')}</h2>
+
+      {#if music?.currentRequest}
+        <div class="np-box">
+          {#if music.currentRequest.thumbnailUrl}
+            <img class="cover" src={music.currentRequest.thumbnailUrl} alt="" />
+          {/if}
+          <div class="np-meta">
+            <strong>{music.currentRequest.title}</strong>
+            <span class="muted">{music.currentRequest.author} · Pedido por @{music.currentRequest.requestedBy}</span>
+          </div>
+          <div class="np-btns">
+            <button type="button" class="btn btn-secondary" onclick={togglePlay}>
+              {music.requestPlaying ? 'Pausar' : 'Reproducir'}
+            </button>
+            <button type="button" class="btn btn-secondary" onclick={skip}>
+              {t('music.skipTrack')}
+            </button>
+          </div>
+        </div>
+
+        {#if music.requestPlaying}
+          <iframe
+            class="yt-embed"
+            title="Reproductor Song Request"
+            src={`https://www.youtube.com/embed/${music.currentRequest.videoId}?autoplay=1&enablejsapi=1`}
+            allow="autoplay; encrypted-media"
+          ></iframe>
+        {/if}
+      {:else if music?.smtc.active}
+        <div class="np-box">
+          {#if music.smtc.hasCover && music.smtc.coverUrl}
+            <img class="cover" src={music.smtc.coverUrl} alt="" />
+          {/if}
+          <div class="np-meta">
+            <strong>{music.smtc.title}</strong>
+            <span class="muted">{music.smtc.artist} · Detectado en tu PC</span>
+          </div>
+        </div>
+      {:else}
+        <p class="muted">{t('music.nothingPlaying')}</p>
+      {/if}
+
+      <div class="row-divider stack">
+        <h3>Configuración rápida</h3>
+        <div class="toggle-group">
+          <label class="switch">
+            <input type="checkbox" bind:checked={musicCfg.smtcEnabled} />
+            <span>Mostrar lo que escuchás en tu PC</span>
+          </label>
+          <p class="muted toggle-desc">
+            Detecta automáticamente la canción que suena en Spotify, Chrome, YouTube o VLC para mostrarla en OBS.
+          </p>
+        </div>
+
+        <label class="switch">
+          <input type="checkbox" bind:checked={musicCfg.requestsEnabled} />
+          <span>Permitir pedidos de YouTube por chat (!sr)</span>
+        </label>
+
+        <div>
+          <button
+            type="button"
+            class="advanced-toggle"
+            class:is-open={showAdvanced}
+            onclick={() => (showAdvanced = !showAdvanced)}
+            aria-expanded={showAdvanced}
+          >
+            <span class="chev"><NavIcon name="chevronDown" size={16} /></span>
+            <span>Opciones avanzadas</span>
+          </button>
+
+          {#if showAdvanced}
+            <div class="advanced-box">
+              <div class="two-cols">
+                <label class="field">
+                  <span class="muted">Comando</span>
+                  <input class="input" type="text" bind:value={musicCfg.requestCommand} />
+                </label>
+                <label class="field">
+                  <span class="muted">Rol mínimo</span>
+                  <select class="select" bind:value={musicCfg.minRole as ChatRole}>
+                    <option value="everyone">Todos</option>
+                    <option value="follower">Followers</option>
+                    <option value="subscriber">Subs</option>
+                    <option value="vip">VIPs</option>
+                    <option value="moderator">Mods</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span class="muted">Duración máx. (seg)</span>
+                  <input class="input tabular" type="number" min="30" bind:value={musicCfg.maxDurationSeconds} />
+                </label>
+                <label class="field">
+                  <span class="muted">Máximo por usuario</span>
+                  <input class="input tabular" type="number" min="1" bind:value={musicCfg.maxPerUser} />
+                </label>
+              </div>
+            </div>
+          {/if}
+        </div>
+      </div>
+    </div>
+
+    <div class="panel stack">
+      <div class="queue-head">
+        <h2>{t('music.queueTitle')} ({music?.queue.length ?? 0})</h2>
+        <button type="button" class="btn btn-danger" onclick={clearAll}>
+          {t('music.clearQueue')}
+        </button>
+      </div>
+
+      <form class="inline-row" onsubmit={addSong}>
+        <input
+          class="input"
+          type="text"
+          bind:value={songInput}
+          placeholder={t('music.addUrlPlaceholder')}
+        />
+        <button type="submit" class="btn btn-secondary shrink-btn" disabled={adding}>
+          {adding ? 'Buscando...' : t('music.addTrack')}
+        </button>
+      </form>
+
+      {#if !music || music.queue.length === 0}
+        <p class="muted">La cola de pedidos está vacía.</p>
+      {:else}
+        <ul class="queue-list">
+          {#each music.queue as track (track.id)}
+            <li class="queue-row">
+              <div>
+                <strong>{track.title}</strong>
+                <div class="muted">{track.author} · @{track.requestedBy}</div>
+              </div>
+              <button type="button" class="btn btn-ghost" onclick={() => removeTrack(track.id)}>
+                Quitar
+              </button>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+    </div>
+  </div>
+</section>
+
+<style>
+  .view,
+  .stack {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+
+  .view-header,
+  .queue-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .grid-two {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 16px;
+    align-items: stretch;
+  }
+
+  .grid-two > .panel {
+    height: 100%;
+  }
+
+  .grid-two.is-expanded {
+    align-items: start;
+  }
+
+  .grid-two.is-expanded > .panel {
+    height: auto;
+  }
+
+  .np-box {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px;
+    background-color: var(--bg-asphalt);
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+  }
+
+  .cover {
+    width: 52px;
+    height: 52px;
+    border-radius: 6px;
+    object-fit: cover;
+    flex-shrink: 0;
+  }
+
+  .np-meta {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .np-btns,
+  .inline-row {
+    display: flex;
+    gap: 8px;
+  }
+
+  .shrink-btn {
+    flex-shrink: 0;
+  }
+
+  .toggle-group {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .toggle-desc {
+    padding-left: 50px;
+    font-size: 0.8125rem;
+  }
+
+  .yt-embed {
+    width: 100%;
+    height: 200px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+  }
+
+  .two-cols {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+  }
+
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .queue-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .queue-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 9px 12px;
+    background-color: var(--bg-asphalt);
+    border-radius: var(--radius-sm);
+  }
+</style>

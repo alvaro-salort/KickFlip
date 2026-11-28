@@ -1,0 +1,46 @@
+:root {
+  /* KickFlip — Street Streamer OS Dark Palette */
+  --bg-lowest: #081005;
+  --bg-asphalt: #0d1609;
+  --bg-surface-low: #151e11;
+  --bg-surface: #192214;
+  --bg-elevated: #232d1e;
+  --bg-hover: #2e3829;
+
+  --border-subtle: #3d4b35;
+  --border-strong: #86957c;
+
+  --kick-neon: #53fc18;
+  --kick-neon-dim: rgba(83, 252, 24, 0.14);
+  --kick-neon-hover: #6bff38;
+  --kick-ink: #0b3900;
+  --kick-on-container: #1d7000;
+
+  --accent-success: #44e400;
+  --accent-warn: #f59e0b;
+  --accent-warn-dim: rgba(245, 158, 11, 0.14);
+  --accent-danger: #ffb4ab;
+  --accent-danger-dim: rgba(186, 26, 26, 0.25);
+
+  --text-primary: #dbe6d0;
+  --text-secondary: #bbccb0;
+  --text-muted: #86957c;
+
+  --font-display: 'Red Hat Display', 'Bricolage Grotesque Variable', 'Segoe UI', sans-serif;
+  --font-body: 'Commissioner', 'Space Grotesk Variable', 'Segoe UI', sans-serif;
+  --font-mono: 'Spline Sans Mono', ui-monospace, monospace;
+
+  --text-heading: 1.125rem;
+  --text-body: 0.875rem;
+  --text-sm: 0.8125rem;
+
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-pill: 9999px;
+
+  --ease-state: ease-out;
+  --ease-surface: cubic-bezier(0.2, 0, 0, 1);
+  --dur-fast: 100ms;
+  --dur-med: 200ms;
+}
