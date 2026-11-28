@@ -18,7 +18,7 @@
   interface Props {
     config: AppConfig;
     ttsStatus: TtsStatus;
-    onSave: (next: AppConfig) => Promise<void>;
+    onSave: (next: AppConfig) => Promise<boolean>;
     onNotify: (msg: string) => void;
   }
 
@@ -31,6 +31,8 @@
   let showAdvanced = $state(false);
   let testingVoice = $state(false);
   let testVoiceTimer: ReturnType<typeof setTimeout> | null = null;
+  let voiceSearchTimer: ReturnType<typeof setTimeout> | null = null;
+  let voiceReqSeq = 0;
 
   function finishVoiceTest(): void {
     if (testVoiceTimer) {
@@ -41,14 +43,37 @@
   }
 
   async function loadVoices(): Promise<void> {
-    voices = await api.listTtsVoices(tts.provider, tts.fishApiKey, voiceQuery);
+    const seq = ++voiceReqSeq;
+    try {
+      const list = await api.listTtsVoices(tts.provider, tts.fishApiKey, voiceQuery);
+      if (seq === voiceReqSeq) {
+        voices = list;
+      }
+    } catch (err) {
+      if (seq === voiceReqSeq) {
+        onNotify(String(err));
+      }
+    }
+  }
+
+  function scheduleLoadVoices(): void {
+    if (voiceSearchTimer) clearTimeout(voiceSearchTimer);
+    voiceSearchTimer = setTimeout(() => {
+      voiceSearchTimer = null;
+      loadVoices();
+    }, 250);
   }
 
   async function validateFish(): Promise<void> {
-    const res = await api.validateFishKey(tts.fishApiKey);
-    keyMessage = res.message;
-    if (res.valid) {
-      await loadVoices();
+    try {
+      const res = await api.validateFishKey(tts.fishApiKey);
+      keyMessage = res.message;
+      if (res.valid) {
+        await loadVoices();
+      }
+    } catch (err) {
+      keyMessage = String(err);
+      onNotify(String(err));
     }
   }
 
@@ -61,16 +86,30 @@
     }
   }
 
-  async function saveTts(): Promise<void> {
-    await onSave({ ...$state.snapshot(config), tts: $state.snapshot(tts) });
+  async function saveTts(): Promise<boolean> {
+    const snap = $state.snapshot(tts);
+    snap.minKicks = Math.max(0, Math.round(Number(snap.minKicks) || 0));
+    snap.maxChars = Math.min(500, Math.max(20, Math.round(Number(snap.maxChars) || 180)));
+    snap.maxQueueSize = Math.min(50, Math.max(1, Math.round(Number(snap.maxQueueSize) || 8)));
+    tts = snap;
+    return await onSave({ ...$state.snapshot(config), tts: snap });
   }
 
   async function testVoice(): Promise<void> {
     if (testingVoice) return;
+    if (ttsStatus.muted) {
+      onNotify('El TTS está silenciado — activalo arriba para escuchar la prueba');
+      return;
+    }
     testingVoice = true;
+    if (testVoiceTimer) clearTimeout(testVoiceTimer);
     testVoiceTimer = setTimeout(finishVoiceTest, 6000);
     try {
-      await saveTts();
+      const saved = await saveTts();
+      if (!saved) {
+        finishVoiceTest();
+        return;
+      }
       await api.testTtsVoice(testText);
       onNotify('Prueba de voz enviada');
     } catch (err) {
@@ -95,6 +134,10 @@
 
   onDestroy(() => {
     window.removeEventListener('kickflip:local-tts-done', finishVoiceTest);
+    if (voiceSearchTimer) {
+      clearTimeout(voiceSearchTimer);
+      voiceSearchTimer = null;
+    }
     finishVoiceTest();
   });
 </script>
@@ -263,7 +306,7 @@
             type="search"
             bind:value={voiceQuery}
             placeholder={t('tts.searchVoices')}
-            oninput={loadVoices}
+            oninput={scheduleLoadVoices}
           />
         </div>
       </div>
@@ -290,10 +333,18 @@
       <div class="row-divider queue-head">
         <h3>Cola en vivo ({ttsStatus.queue.length})</h3>
         <div class="inline-row">
-          <button type="button" class="btn btn-secondary" onclick={() => api.skipTtsCurrent()}>
+          <button
+            type="button"
+            class="btn btn-secondary"
+            onclick={() => api.skipTtsCurrent().catch((err) => onNotify(String(err)))}
+          >
             {t('tts.skip')}
           </button>
-          <button type="button" class="btn btn-danger" onclick={() => api.clearTtsQueue()}>
+          <button
+            type="button"
+            class="btn btn-danger"
+            onclick={() => api.clearTtsQueue().catch((err) => onNotify(String(err)))}
+          >
             {t('tts.clearQueue')}
           </button>
         </div>

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import { open } from '@tauri-apps/plugin-dialog';
   import NavIcon from '../components/NavIcon.svelte';
   import { api } from '../lib/api';
@@ -8,7 +8,7 @@
 
   interface Props {
     config: AppConfig;
-    onSave: (next: AppConfig) => Promise<void>;
+    onSave: (next: AppConfig) => Promise<boolean>;
     onNotify: (msg: string) => void;
   }
 
@@ -17,6 +17,14 @@
   let selectedId = $state<string>(untrack(() => config.alerts[0]?.id || ''));
   let showAdvanced = $state(false);
   let testing = $state(false);
+  let testTimer: ReturnType<typeof setTimeout> | null = null;
+
+  onDestroy(() => {
+    if (testTimer) {
+      clearTimeout(testTimer);
+      testTimer = null;
+    }
+  });
 
   const selectedRule = $derived(rules.find((r) => r.id === selectedId) ?? rules[0] ?? null);
 
@@ -69,22 +77,43 @@
     selectedId = rules[0]?.id || '';
   }
 
-  async function saveAll(): Promise<void> {
-    await onSave({ ...$state.snapshot(config), alerts: $state.snapshot(rules) });
+  async function saveAll(): Promise<boolean> {
+    const snap = $state.snapshot(rules).map((r) => ({
+      ...r,
+      minAmount: Math.max(0, Math.round(Number(r.minAmount) || 0)),
+      durationMs: Math.min(30000, Math.max(1000, Math.round(Number(r.durationMs) || 4500))),
+      cooldownSeconds: Math.min(3600, Math.max(0, Math.round(Number(r.cooldownSeconds) || 0)))
+    }));
+    rules = snap;
+    return await onSave({ ...$state.snapshot(config), alerts: snap });
   }
 
   async function testRule(id: string): Promise<void> {
     if (testing) return;
     testing = true;
+    if (testTimer) clearTimeout(testTimer);
     const waitMs = Math.max(1500, (selectedRule?.durationMs ?? 4500) + 400);
-    setTimeout(() => {
+    testTimer = setTimeout(() => {
       testing = false;
+      testTimer = null;
     }, waitMs);
     try {
-      await saveAll();
+      const saved = await saveAll();
+      if (!saved) {
+        if (testTimer) {
+          clearTimeout(testTimer);
+          testTimer = null;
+        }
+        testing = false;
+        return;
+      }
       await api.testAlertRule(id);
       onNotify('Alerta de prueba enviada al overlay');
     } catch (err) {
+      if (testTimer) {
+        clearTimeout(testTimer);
+        testTimer = null;
+      }
       testing = false;
       onNotify(String(err));
     }

@@ -7,7 +7,7 @@
   interface Props {
     config: AppConfig;
     modLogs: ModLogEntry[];
-    onSave: (next: AppConfig) => Promise<void>;
+    onSave: (next: AppConfig) => Promise<boolean>;
   }
 
   let { config, modLogs, onSave }: Props = $props();
@@ -17,15 +17,24 @@
   let showAdvanced = $state(false);
 
   async function save(): Promise<void> {
-    automod.bannedWords = bannedText
+    const snap = $state.snapshot(automod);
+    snap.bannedWords = bannedText
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
-    automod.allowedDomains = allowedDomainsText
+    snap.allowedDomains = allowedDomainsText
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
-    await onSave({ ...$state.snapshot(config), automod: $state.snapshot(automod) });
+    snap.capsMinLength = Math.max(4, Math.round(Number(snap.capsMinLength) || 14));
+    snap.capsMaxPercent = Math.min(100, Math.max(40, Math.round(Number(snap.capsMaxPercent) || 75)));
+    snap.maxRepeatedChars = Math.max(4, Math.round(Number(snap.maxRepeatedChars) || 7));
+    snap.maxSymbols = Math.max(5, Math.round(Number(snap.maxSymbols) || 12));
+    for (const rule of [snap.bannedWordsRule, snap.antiLinksRule, snap.antiCapsRule, snap.antiSpamRule]) {
+      rule.timeoutSeconds = Math.max(1, Math.round(Number(rule.timeoutSeconds) || 60));
+    }
+    automod = snap;
+    await onSave({ ...$state.snapshot(config), automod: snap });
   }
 </script>
 

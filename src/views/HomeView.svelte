@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import NavIcon from '../components/NavIcon.svelte';
   import { api } from '../lib/api';
   import type {
@@ -31,6 +32,14 @@
 
   let { config, status, labels, music, overlayBaseUrl, onNavigate, onNotify }: Props = $props();
   let testing = $state(false);
+  let testTimer: ReturnType<typeof setTimeout> | null = null;
+
+  onDestroy(() => {
+    if (testTimer) {
+      clearTimeout(testTimer);
+      testTimer = null;
+    }
+  });
 
   const tok = $derived(encodeURIComponent(config.overlayToken));
   const activeAlertsCount = $derived(config.alerts.filter((a) => a.enabled).length);
@@ -55,20 +64,30 @@
   ]);
 
   async function copyLink(url: string): Promise<void> {
-    await navigator.clipboard.writeText(url);
-    onNotify('Enlace copiado para OBS');
+    try {
+      await navigator.clipboard.writeText(url);
+      onNotify('Enlace copiado para OBS');
+    } catch (err) {
+      onNotify(String(err));
+    }
   }
 
   async function triggerTest(kind: 'follow' | 'kicks', msg: string): Promise<void> {
     if (testing) return;
     testing = true;
-    setTimeout(() => {
+    if (testTimer) clearTimeout(testTimer);
+    testTimer = setTimeout(() => {
       testing = false;
+      testTimer = null;
     }, 3000);
     try {
       await api.triggerQuickTestEvent(kind);
       onNotify(msg);
     } catch (err) {
+      if (testTimer) {
+        clearTimeout(testTimer);
+        testTimer = null;
+      }
       testing = false;
       onNotify(String(err));
     }
@@ -190,7 +209,7 @@
           </div>
           <div class="metric-row">
             <span class="muted">Seguidores del canal</span>
-            <strong class="tabular">{status.followers || labels.followers}</strong>
+            <strong class="tabular">{Math.max(status.followers, labels.followers)}</strong>
           </div>
           <div class="metric-row">
             <span class="muted">Subs en esta sesión</span>
@@ -294,8 +313,7 @@
   }
 
   .glance-card {
-    background-color: rgba(25, 34, 20, 0.86);
-    backdrop-filter: blur(4px);
+    background-color: var(--bg-surface);
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-lg);
     overflow: hidden;
@@ -362,8 +380,7 @@
   }
 
   .link-card {
-    background-color: rgba(25, 34, 20, 0.86);
-    backdrop-filter: blur(4px);
+    background-color: var(--bg-surface);
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-lg);
     padding: 10px 14px;

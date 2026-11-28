@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import { api } from '../lib/api';
   import { emoteImageUrl, parseKickEmotes } from '../lib/emotes';
   import { t } from '../lib/i18n';
@@ -14,9 +15,18 @@
   let filter = $state<'all' | 'chat' | 'events'>('all');
   let chatDraft = $state('');
   let testing = $state(false);
+  let testTimer: ReturnType<typeof setTimeout> | null = null;
+
+  onDestroy(() => {
+    if (testTimer) {
+      clearTimeout(testTimer);
+      testTimer = null;
+    }
+  });
 
   const filteredEvents = $derived(
     events.filter((ev) => {
+      if (ev.kind === 'messageDeleted') return false;
       if (filter === 'chat') return ev.kind === 'chat';
       if (filter === 'events') return ev.kind !== 'chat';
       return true;
@@ -39,6 +49,10 @@
         return 'Canje';
       case 'modAction':
         return 'Mod';
+      case 'poll':
+        return 'Encuesta';
+      case 'streamStatus':
+        return 'Stream';
       default:
         return 'Chat';
     }
@@ -47,13 +61,19 @@
   async function quickTest(kind: EventKind): Promise<void> {
     if (testing) return;
     testing = true;
-    setTimeout(() => {
+    if (testTimer) clearTimeout(testTimer);
+    testTimer = setTimeout(() => {
       testing = false;
+      testTimer = null;
     }, 3000);
     try {
       await api.triggerQuickTestEvent(kind);
       onNotify(`Evento de prueba enviado (${kindLabel(kind)})`);
     } catch (err) {
+      if (testTimer) {
+        clearTimeout(testTimer);
+        testTimer = null;
+      }
       testing = false;
       onNotify(String(err));
     }
@@ -159,6 +179,12 @@
                 <span>canjeó {ev.rewardTitle}</span>
               {:else if ev.kind === 'raid'}
                 <span class="tabular">hizo raid con {ev.amount} viewers</span>
+              {:else if ev.kind === 'modAction'}
+                <span>acción de moderación</span>
+              {:else if ev.kind === 'poll'}
+                <span>actualizó encuesta</span>
+              {:else if ev.kind === 'streamStatus'}
+                <span>estado del directo</span>
               {/if}
 
               {#if ev.message}

@@ -7,7 +7,7 @@
 
   interface Props {
     config: AppConfig;
-    onSave: (next: AppConfig) => Promise<void>;
+    onSave: (next: AppConfig) => Promise<boolean>;
     onNotify: (msg: string) => void;
   }
 
@@ -74,16 +74,34 @@
   }
 
   async function copyVar(token: string): Promise<void> {
-    await navigator.clipboard.writeText(token);
-    onNotify(`Variable ${token} copiada`);
+    try {
+      await navigator.clipboard.writeText(token);
+      onNotify(`Variable ${token} copiada`);
+    } catch (err) {
+      onNotify(String(err));
+    }
   }
 
-  async function save(): Promise<void> {
-    await onSave({ ...$state.snapshot(config), chatbot: $state.snapshot(chatbot) });
+  async function save(): Promise<boolean> {
+    const latest = $state.snapshot(config);
+    const snap = $state.snapshot(chatbot);
+    snap.commands = snap.commands.map((cmd) => ({
+      ...cmd,
+      globalCooldownSecs: Math.max(0, Math.round(Number(cmd.globalCooldownSecs) || 0)),
+      userCooldownSecs: Math.max(0, Math.round(Number(cmd.userCooldownSecs) || 0)),
+      counter: Math.max(0, Math.round(Number(cmd.counter) || 0))
+    }));
+    snap.timers = snap.timers.map((tm) => ({
+      ...tm,
+      intervalMinutes: Math.max(1, Math.round(Number(tm.intervalMinutes) || 1)),
+      minChatLines: Math.max(0, Math.round(Number(tm.minChatLines) || 0))
+    }));
+    chatbot = snap;
+    return await onSave({ ...latest, chatbot: snap });
   }
 
   async function runTest(): Promise<void> {
-    await save();
+    if (!(await save())) return;
     try {
       testOutput = await api.testChatbotCommand(testInput);
     } catch (err) {
