@@ -8,9 +8,10 @@ use chrono::{DateTime, Utc};
 use pusher::{spawn_pusher_listener, PusherHandle};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 use tokio::sync::{mpsc, oneshot, Mutex, RwLock};
 use tokio::task::JoinHandle;
@@ -74,12 +75,19 @@ impl PendingBridgeCalls {
             let _ = tx.send(payload);
         }
     }
+
+    pub async fn remove(&self, id: &str) {
+        self.waiters.lock().await.remove(id);
+    }
 }
 
 pub struct KickClient {
     http: reqwest::Client,
     paths: AppPaths,
     status: Arc<RwLock<KickStatusSnapshot>>,
+    connect_lock: Mutex<()>,
+    eval_locks: [Mutex<()>; 2],
+    recent_sent: Mutex<VecDeque<(String, Instant)>>,
     pusher: Mutex<Option<PusherHandle>>,
     poll_task: Mutex<Option<JoinHandle<()>>>,
     state_forward_task: Mutex<Option<JoinHandle<()>>>,
@@ -98,10 +106,61 @@ impl KickClient {
             http,
             paths,
             status: Arc::new(RwLock::new(KickStatusSnapshot::default())),
+            connect_lock: Mutex::new(()),
+            eval_locks: [Mutex::new(()), Mutex::new(())],
+            recent_sent: Mutex::new(VecDeque::new()),
             pusher: Mutex::new(None),
             poll_task: Mutex::new(None),
             state_forward_task: Mutex::new(None),
             pending_calls: Arc::new(PendingBridgeCalls::default()),
+        }
+    }
+
+    fn eval_lock(&self, kind: SessionKind) -> &Mutex<()> {
+        match kind {
+            SessionKind::Streamer => &self.eval_locks[0],
+            SessionKind::Bot => &self.eval_locks[1],
+        }
+    }
+
+    async fn record_sent_message(&self, message: &str) {
+        let norm = message.trim().to_lowercase();
+        if norm.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let mut guard = self.recent_sent.lock().await;
+        while guard.len() >= 50 {
+            guard.pop_front();
+        }
+        guard.push_back((norm, now));
+    }
+
+    pub async fn is_own_recent_message(&self, username: &str, message: &str) -> bool {
+        let snap = self.status.read().await;
+        let bot_user = snap.bot_session.logged_in.then(|| snap.bot_session.username.trim().to_ascii_lowercase());
+        let streamer_user = snap.streamer_session.logged_in.then(|| snap.streamer_session.username.trim().to_ascii_lowercase());
+        drop(snap);
+
+        let sender = username.trim().to_ascii_lowercase();
+        if !sender.is_empty() && bot_user.as_deref() == Some(sender.as_str()) {
+            return true;
+        }
+        if !sender.is_empty() && streamer_user.as_deref() != Some(sender.as_str()) {
+            return false;
+        }
+        let norm = message.trim().to_lowercase();
+        let now = Instant::now();
+        let mut guard = self.recent_sent.lock().await;
+        guard.retain(|(_, ts)| now.duration_since(*ts) <= Duration::from_secs(15));
+        guard.iter().any(|(m, _)| m == &norm)
+    }
+
+    pub async fn close_session_windows(&self, app: &AppHandle) {
+        for label in [SessionKind::Streamer.window_label(), SessionKind::Bot.window_label()] {
+            if let Some(win) = app.get_webview_window(label) {
+                let _ = win.close();
+            }
         }
     }
 
@@ -117,7 +176,7 @@ impl KickClient {
         }
     }
 
-    pub async fn disconnect(&self) -> KickStatusSnapshot {
+    async fn stop_connection_tasks(&self) {
         if let Some(handle) = self.pusher.lock().await.take() {
             handle.stop();
         }
@@ -127,6 +186,11 @@ impl KickClient {
         if let Some(handle) = self.state_forward_task.lock().await.take() {
             handle.abort();
         }
+    }
+
+    pub async fn disconnect(&self) -> KickStatusSnapshot {
+        let _guard = self.connect_lock.lock().await;
+        self.stop_connection_tasks().await;
         let mut guard = self.status.write().await;
         guard.state = ConnectionState::Disconnected;
         guard.error_message.clear();
@@ -142,12 +206,13 @@ impl KickClient {
         event_tx: mpsc::Sender<KickEvent>,
         on_status: Arc<dyn Fn(KickStatusSnapshot) + Send + Sync>,
     ) -> AppResult<KickStatusSnapshot> {
+        let _connect_guard = self.connect_lock.lock().await;
         let slug = sanitize_channel_slug(raw_slug);
         if slug.is_empty() {
             return Err(AppError::InvalidInput(String::from("channel slug is empty")));
         }
 
-        self.disconnect().await;
+        self.stop_connection_tasks().await;
         {
             let mut guard = self.status.write().await;
             guard.state = ConnectionState::Connecting;
@@ -263,25 +328,47 @@ impl KickClient {
             .map_err(|err| AppError::Kick(format!("invalid url: {err}")))?;
 
         let init_script = format!(
-            r#"window.addEventListener('DOMContentLoaded', () => {{
-                try {{
-                    const raw = document.body?.innerText || '';
-                    const parsed = JSON.parse(raw);
-                    window.__TAURI_INTERNALS__?.invoke('kick_bridge_callback', {{ callId: '{call_id}', ok: true, payload: parsed }});
-                }} catch (e) {{
-                    window.__TAURI_INTERNALS__?.invoke('kick_bridge_callback', {{ callId: '{call_id}', ok: false, error: String(e) }});
-                }}
-            }});"#
+            r#"(() => {{
+                const tryRead = () => {{
+                    try {{
+                        const raw = (document.body?.innerText || '').trim();
+                        if (!raw.startsWith('{{') && !raw.startsWith('[')) return false;
+                        const parsed = JSON.parse(raw);
+                        window.__TAURI_INTERNALS__?.invoke('kick_bridge_callback', {{ callId: '{call_id}', ok: true, payload: parsed }});
+                        return true;
+                    }} catch {{
+                        return false;
+                    }}
+                }};
+                window.addEventListener('DOMContentLoaded', () => {{
+                    if (tryRead()) return;
+                    let tries = 0;
+                    const timer = setInterval(() => {{
+                        tries += 1;
+                        if (tryRead() || tries > 30) clearInterval(timer);
+                    }}, 400);
+                }});
+            }})();"#
         );
 
-        let window = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(target_url))
+        let builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(target_url))
             .title("Kick Resolver")
             .visible(false)
-            .initialization_script(&init_script)
-            .build()
-            .map_err(|err| AppError::Window(err.to_string()))?;
+            .focused(false)
+            .skip_taskbar(true)
+            .initialization_script(&init_script);
+        let window = match builder.build() {
+            Ok(w) => w,
+            Err(err) => {
+                self.pending_calls.remove(&call_id).await;
+                return Err(AppError::Window(err.to_string()));
+            }
+        };
 
         let outcome = tokio::time::timeout(std::time::Duration::from_secs(RESOLVE_TIMEOUT_SECS), rx).await;
+        if outcome.is_err() {
+            self.pending_calls.remove(&call_id).await;
+        }
         let _ = window.close();
 
         match outcome {
@@ -341,10 +428,16 @@ impl KickClient {
     pub async fn logout_session(&self, app: &AppHandle, kind: SessionKind) -> AppResult<()> {
         if let Some(win) = app.get_webview_window(kind.window_label()) {
             let _ = win.close();
+            tokio::time::sleep(Duration::from_millis(350)).await;
         }
         let dir = kind.profile_dir(&self.paths);
         if dir.exists() {
-            let _ = tokio::fs::remove_dir_all(&dir).await;
+            for _ in 0..4 {
+                if tokio::fs::remove_dir_all(&dir).await.is_ok() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
             let _ = tokio::fs::create_dir_all(&dir).await;
         }
         self.set_session_status(kind, SessionStatus::default()).await;
@@ -364,6 +457,7 @@ impl KickClient {
             return Err(AppError::Kick(String::from("no active kick session for chat write")));
         };
 
+        self.record_sent_message(message).await;
         let body = serde_json::json!({ "content": message, "type": "message" });
         let url = format!("https://kick.com/api/v2/messages/send/{}", snap.chatroom_id);
         self.authed_fetch(app, kind, "POST", &url, Some(body)).await?;
@@ -372,10 +466,14 @@ impl KickClient {
 
     pub async fn delete_message(&self, app: &AppHandle, message_id: &str) -> AppResult<()> {
         let snap = self.status().await;
+        if snap.chatroom_id == 0 || message_id.trim().is_empty() {
+            return Err(AppError::Kick(String::from("chatroom or message id missing")));
+        }
         let kind = self.moderation_session(&snap)?;
+        let safe_id = encode_path_segment(message_id.trim());
         let url = format!(
             "https://kick.com/api/v2/chatrooms/{}/messages/{}",
-            snap.chatroom_id, message_id
+            snap.chatroom_id, safe_id
         );
         self.authed_fetch(app, kind, "DELETE", &url, None).await?;
         Ok(())
@@ -389,8 +487,12 @@ impl KickClient {
         permanent: bool,
     ) -> AppResult<()> {
         let snap = self.status().await;
+        let clean_slug = sanitize_channel_slug(&snap.channel_slug);
+        if clean_slug.is_empty() || username.trim().is_empty() {
+            return Err(AppError::Kick(String::from("channel slug or username missing")));
+        }
         let kind = self.moderation_session(&snap)?;
-        let url = format!("https://kick.com/api/v2/channels/{}/bans", snap.channel_slug);
+        let url = format!("https://kick.com/api/v2/channels/{clean_slug}/bans");
         let body = if permanent {
             serde_json::json!({ "banned_username": username, "permanent": true })
         } else {
@@ -427,7 +529,8 @@ impl KickClient {
             .unwrap_or_else(|| String::from("null"));
         let script = format!(
             r#"(async () => {{
-                const xsrf = document.cookie.split('; ').find(c => c.startsWith('XSRF-TOKEN='))?.split('=')[1] || '';
+                const xsrfCookie = document.cookie.split('; ').find(c => c.startsWith('XSRF-TOKEN=')) || '';
+                const xsrf = xsrfCookie ? xsrfCookie.slice('XSRF-TOKEN='.length) : '';
                 const headers = {{ 'Accept': 'application/json', 'Content-Type': 'application/json' }};
                 if (xsrf) headers['X-XSRF-TOKEN'] = decodeURIComponent(xsrf);
                 const opts = {{ method: {method_json}, credentials: 'include', headers }};
@@ -450,10 +553,10 @@ impl KickClient {
     }
 
     async fn eval_in_session(&self, app: &AppHandle, kind: SessionKind, expr: &str) -> AppResult<Value> {
+        let _eval_guard = self.eval_lock(kind).lock().await;
         let label = kind.window_label();
-        let created_hidden;
+        let mut created_hidden = false;
         let window = if let Some(existing) = app.get_webview_window(label) {
-            created_hidden = false;
             existing
         } else {
             let target: url::Url = "https://kick.com"
@@ -462,28 +565,36 @@ impl KickClient {
             created_hidden = true;
             WebviewWindowBuilder::new(app, label, WebviewUrl::External(target))
                 .visible(false)
+                .focused(false)
+                .skip_taskbar(true)
                 .data_directory(kind.profile_dir(&self.paths))
                 .build()
                 .map_err(|err| AppError::Window(err.to_string()))?
         };
 
         if created_hidden {
-            tokio::time::sleep(std::time::Duration::from_millis(1800)).await;
+            tokio::time::sleep(Duration::from_millis(1400)).await;
         }
 
         let (call_id, rx) = self.pending_calls.register().await;
         let js = format!(
-            r#"Promise.resolve().then(() => ({expr}))
+            r#"(async () => {{
+                if (document.readyState === 'loading') {{
+                    await new Promise(r => window.addEventListener('DOMContentLoaded', r, {{ once: true }}));
+                }}
+                return await ({expr});
+            }})()
               .then(res => window.__TAURI_INTERNALS__?.invoke('kick_bridge_callback', {{ callId: '{call_id}', ok: true, payload: res }}))
               .catch(err => window.__TAURI_INTERNALS__?.invoke('kick_bridge_callback', {{ callId: '{call_id}', ok: false, error: String(err) }}));"#
         );
-        window
-            .eval(&js)
-            .map_err(|err| AppError::Window(err.to_string()))?;
+        if let Err(err) = window.eval(&js) {
+            self.pending_calls.remove(&call_id).await;
+            return Err(AppError::Window(err.to_string()));
+        }
 
-        let outcome = tokio::time::timeout(std::time::Duration::from_secs(ACTION_TIMEOUT_SECS), rx).await;
-        if created_hidden {
-            let _ = window.close();
+        let outcome = tokio::time::timeout(Duration::from_secs(ACTION_TIMEOUT_SECS), rx).await;
+        if outcome.is_err() {
+            self.pending_calls.remove(&call_id).await;
         }
 
         match outcome {
@@ -492,6 +603,18 @@ impl KickClient {
             _ => Err(AppError::Kick(String::from("kick session bridge timed out"))),
         }
     }
+}
+
+fn encode_path_segment(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for b in raw.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 pub fn extract_resolved_channel(slug: &str, body: &Value) -> AppResult<ResolvedChannel> {

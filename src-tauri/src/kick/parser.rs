@@ -1,6 +1,7 @@
 use crate::events::{ChatRole, ChatUser, EventKind, KickEvent};
 use chrono::{DateTime, Utc};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 #[derive(Debug, Clone)]
 pub struct PusherEnvelope {
@@ -60,13 +61,32 @@ fn parse_chat_message(data: &Value) -> Option<KickEvent> {
     })
 }
 
+fn deterministic_event_id(kind_tag: &str, data: &Value, parts: &[&str]) -> String {
+    if let Some(explicit) = str_field(data, &["id", "uuid", "event_id"]) {
+        return format!("{kind_tag}:{explicit}");
+    }
+    let ts = str_field(data, &["created_at", "timestamp", "gifted_at"]).unwrap_or_default();
+    let mut hasher = Sha256::new();
+    hasher.update(kind_tag.as_bytes());
+    hasher.update(b"|");
+    hasher.update(ts.as_bytes());
+    for part in parts {
+        hasher.update(b"|");
+        hasher.update(part.as_bytes());
+    }
+    let hex_digest = hex::encode(hasher.finalize());
+    format!("{kind_tag}:{}", &hex_digest[..16])
+}
+
 fn parse_subscription(data: &Value) -> Option<KickEvent> {
     let username = str_field(data, &["username"])
         .or_else(|| nested_str(data, "user", "username"))
         .unwrap_or_else(|| String::from("alguien"));
     let months = data.get("months").and_then(Value::as_u64).unwrap_or(1) as u32;
+    let id = deterministic_event_id("sub", data, &[&username, &months.to_string()]);
 
     Some(KickEvent {
+        id,
         kind: EventKind::Sub,
         user: ChatUser {
             username: username.clone(),
@@ -93,13 +113,18 @@ fn parse_gifted_subs(data: &Value) -> Option<KickEvent> {
                 .collect()
         })
         .unwrap_or_default();
-    let count = data
-        .get("gifter_total")
-        .and_then(Value::as_u64)
-        .filter(|_| recipients.is_empty())
-        .unwrap_or_else(|| recipients.len().max(1) as u64);
+    let count = if !recipients.is_empty() {
+        recipients.len() as u64
+    } else {
+        data.get("quantity")
+            .or_else(|| data.get("gifted_count"))
+            .and_then(Value::as_u64)
+            .unwrap_or(1)
+    };
+    let id = deterministic_event_id("giftsub", data, &[&gifter, &count.to_string()]);
 
     Some(KickEvent {
+        id,
         kind: EventKind::GiftSub,
         user: ChatUser {
             username: gifter.clone(),
@@ -113,9 +138,18 @@ fn parse_gifted_subs(data: &Value) -> Option<KickEvent> {
 }
 
 fn parse_followers_updated(data: &Value) -> Option<KickEvent> {
-    let followed = data.get("followed").and_then(Value::as_bool).unwrap_or(true);
-    if !followed {
-        return None;
+    match data.get("followed").and_then(Value::as_bool) {
+        Some(false) => return None,
+        Some(true) => {}
+        None => {
+            // If 'followed' is omitted, require a named follower so count-only unfollows don't trigger Follow alerts
+            let has_name = str_field(data, &["username"])
+                .or_else(|| nested_str(data, "follower", "username"))
+                .is_some_and(|s| !s.trim().is_empty());
+            if !has_name {
+                return None;
+            }
+        }
     }
     let username = str_field(data, &["username"])
         .or_else(|| nested_str(data, "follower", "username"))
@@ -125,8 +159,10 @@ fn parse_followers_updated(data: &Value) -> Option<KickEvent> {
         .or_else(|| data.get("followers_count"))
         .and_then(Value::as_u64)
         .unwrap_or(0);
+    let id = deterministic_event_id("follow", data, &[&username, &followers.to_string()]);
 
     Some(KickEvent {
+        id,
         kind: EventKind::Follow,
         user: ChatUser {
             username: username.clone(),
@@ -147,8 +183,10 @@ fn parse_stream_host(data: &Value) -> Option<KickEvent> {
         .or_else(|| data.get("viewers_count"))
         .and_then(Value::as_u64)
         .unwrap_or(0);
+    let id = deterministic_event_id("raid", data, &[&host, &viewers.to_string()]);
 
     Some(KickEvent {
+        id,
         kind: EventKind::Raid,
         user: ChatUser {
             username: host.clone(),
@@ -178,8 +216,10 @@ fn parse_reward_redeemed(data: &Value) -> Option<KickEvent> {
         .and_then(Value::as_u64)
         .unwrap_or(0);
     let user_input = str_field(data, &["user_input", "message"]).unwrap_or_default();
+    let id = deterministic_event_id("reward", data, &[&username, &reward_id, &user_input]);
 
     Some(KickEvent {
+        id,
         kind: EventKind::Reward,
         user: ChatUser {
             username: username.clone(),
@@ -211,8 +251,10 @@ fn parse_kicks_gifted(data: &Value) -> Option<KickEvent> {
         .map(ToString::to_string)
         .unwrap_or_else(|| String::from("Kicks"));
     let message = str_field(data, &["message"]).unwrap_or_default();
+    let id = deterministic_event_id("kicks", data, &[&username, &amount.to_string(), &message]);
 
     Some(KickEvent {
+        id,
         kind: EventKind::Kicks,
         user: ChatUser {
             username: username.clone(),
@@ -291,6 +333,7 @@ fn parse_user(sender: &Value) -> ChatUser {
                 "subscriber" | "sub_gifter" => roles.push(ChatRole::Subscriber),
                 "founder" => roles.push(ChatRole::Founder),
                 "og" => roles.push(ChatRole::Og),
+                "follower" => roles.push(ChatRole::Follower),
                 _ => {}
             }
         }
