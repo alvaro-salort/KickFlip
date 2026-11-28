@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="referrer" content="no-referrer" />
+    <title>KickFlip Pantalla de Espera / BRB</title>
+    <script>
+      (function () {
+        const tok = encodeURIComponent(new URLSearchParams(location.search).get('token') || '');
+        const link = document.createElement('link');
+        link.rel = 'stylesheet';
+        link.href = '/assets/brb.css?token=' + tok;
+        document.head.appendChild(link);
+      })();
+    </script>
+  </head>
+  <body>
+    <svg width="0" height="0" style="position: absolute; pointer-events: none" aria-hidden="true">
+      <defs>
+        <filter id="kf-aerosol-mist" x="-60%" y="-90%" width="220%" height="280%">
+          <feGaussianBlur in="SourceGraphic" stdDeviation="3.2" result="soft" />
+          <feTurbulence
+            type="fractalNoise"
+            baseFrequency="0.14"
+            numOctaves="3"
+            seed="11"
+            result="sprayGrain"
+          />
+          <feDisplacementMap
+            in="soft"
+            in2="sprayGrain"
+            scale="7.5"
+            xChannelSelector="R"
+            yChannelSelector="G"
+            result="dispersed"
+          />
+          <feGaussianBlur in="dispersed" stdDeviation="1.1" />
+        </filter>
+
+        <filter id="kf-aerosol-edge" x="-25%" y="-40%" width="150%" height="180%">
+          <feTurbulence
+            type="fractalNoise"
+            baseFrequency="0.09"
+            numOctaves="2"
+            seed="5"
+            result="edgeNoise"
+          />
+          <feDisplacementMap
+            in="SourceGraphic"
+            in2="edgeNoise"
+            scale="1.8"
+            xChannelSelector="R"
+            yChannelSelector="G"
+          />
+        </filter>
+      </defs>
+    </svg>
+
+    <main id="brb-stage" class="brb-stage">
+      <img id="brb-bg" class="brb-bg" alt="" />
+      <div class="brb-right-col">
+        <section id="brb-hero" class="brb-hero">
+          <div id="brb-countdown" class="brb-countdown is-hidden" aria-live="off">05:00</div>
+          <div id="brb-title-block" class="brb-title-block">
+            <h1 id="brb-title" class="brb-title" data-text="YA EMPEZAMOS">
+              <span id="brb-title-ink" class="brb-title-ink">YA EMPEZAMOS</span>
+            </h1>
+            <div class="brb-underline-wrap" aria-hidden="true">
+              <svg class="brb-underline-svg" viewBox="0 0 420 30" preserveAspectRatio="none">
+                <path class="brb-underline-aura" d="M 10 10 Q 150 3, 290 7 T 408 5" />
+                <path class="brb-underline-core" d="M 12 10 Q 150 3, 290 7 T 406 5" />
+                <path
+                  class="brb-wet-drip"
+                  d="M 88 7 L 92 7 L 91.5 21 C 91.5 24 88.5 24 88.5 21 Z"
+                />
+                <path
+                  class="brb-wet-drip brb-wet-drip--ink"
+                  d="M 276 7 L 280 7 L 279.6 17 C 279.6 20 276.4 20 276.4 17 Z"
+                />
+                <path
+                  class="brb-wet-drip"
+                  d="M 358 6 L 361.5 6 L 361 23 C 361 26 358.5 26 358.5 23 Z"
+                />
+              </svg>
+            </div>
+            <p id="brb-subtitle" class="brb-subtitle"></p>
+          </div>
+        </section>
+        <ul id="brb-socials" class="brb-socials is-hidden" aria-label="Redes sociales"></ul>
+      </div>
+    </main>
+    <script>
+      (function () {
+        const tok = encodeURIComponent(new URLSearchParams(location.search).get('token') || '');
+        const load = (src, attempt = 0) =>
+          new Promise((resolve) => {
+            const s = document.createElement('script');
+            s.src = src + '?token=' + tok;
+            s.onload = resolve;
+            s.onerror = () => {
+              s.remove();
+              if (attempt < 5) {
+                setTimeout(() => load(src, attempt + 1).then(resolve), 800 * (attempt + 1));
+              }
+            };
+            document.body.appendChild(s);
+          });
+        load('/assets/common.js').then(() => load('/assets/brb.js'));
+      })();
+    </script>
+  </body>
+</html>
