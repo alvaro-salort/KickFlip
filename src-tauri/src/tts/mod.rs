@@ -13,8 +13,8 @@ use regex::Regex;
 use serde::Serialize;
 use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::OnceLock;
-use tokio::sync::Mutex;
+use std::sync::{Arc, OnceLock};
+use tokio::sync::{Mutex, Notify};
 
 const MAX_SEEN_IDS: usize = 2000;
 const STALE_CHAT_SECS: i64 = 20;
@@ -57,6 +57,7 @@ pub struct TtsQueue {
     seen: Mutex<VecDeque<String>>,
     seen_set: Mutex<HashSet<String>>,
     muted: Mutex<bool>,
+    notify: Arc<Notify>,
 }
 
 impl TtsQueue {
@@ -69,7 +70,19 @@ impl TtsQueue {
             seen: Mutex::new(VecDeque::new()),
             seen_set: Mutex::new(HashSet::new()),
             muted: Mutex::new(false),
+            notify: Arc::new(Notify::new()),
         }
+    }
+
+    pub async fn is_muted(&self) -> bool {
+        *self.muted.lock().await
+    }
+
+    pub async fn wait_for_item(&self) {
+        if !self.items.lock().await.is_empty() {
+            return;
+        }
+        self.notify.notified().await;
     }
 
     pub fn fish_client(&self) -> &FishAudioClient {
@@ -171,6 +184,8 @@ impl TtsQueue {
             q.pop_front();
         }
         q.push_back(item.clone());
+        drop(q);
+        self.notify.notify_one();
         Some(item)
     }
 
@@ -227,6 +242,9 @@ impl TtsQueue {
     }
 
     pub async fn enqueue_raw(&self, username: &str, text: &str, cfg: &TtsConfig) -> Option<TtsQueueItem> {
+        if *self.muted.lock().await {
+            return None;
+        }
         let clean = filter_tts_text(text, false, cfg.max_chars);
         if clean.is_empty() {
             return None;
@@ -238,7 +256,13 @@ impl TtsQueue {
             text: clean,
             created_at: Utc::now(),
         };
-        self.items.lock().await.push_back(item.clone());
+        let mut q = self.items.lock().await;
+        while q.len() >= cfg.max_queue_size.max(1) {
+            q.pop_front();
+        }
+        q.push_back(item.clone());
+        drop(q);
+        self.notify.notify_one();
         Some(item)
     }
 
@@ -285,10 +309,10 @@ pub fn extract_trigger_text(event: &KickEvent, cfg: &TtsConfig) -> Option<String
             let trimmed = event.message.trim();
             let lower = trimmed.to_ascii_lowercase();
             let prefix_lower = prefix.to_ascii_lowercase();
-            if lower == prefix_lower {
+            if lower == prefix_lower || !lower.starts_with(&prefix_lower) {
                 return None;
             }
-            let rest = trimmed.strip_prefix(&trimmed[..prefix.len()]).filter(|_| lower.starts_with(&prefix_lower))?;
+            let rest = &trimmed[prefix.len()..];
             if rest.chars().next().is_some_and(|c| c.is_whitespace()) {
                 Some(rest.trim().to_string())
             } else {
@@ -413,5 +437,30 @@ mod tests {
         };
         let queued = queue.enqueue_from_event(&sub, &cfg).await.expect("queued");
         assert_eq!(queued.text, "aguante el skate");
+
+        // Short messages and multi-byte emojis in CommandOnly must return None without panicking
+        let short_msg = KickEvent {
+            kind: EventKind::Chat,
+            user: ChatUser {
+                username: String::from("sub1"),
+                roles: vec![ChatRole::Subscriber],
+                ..Default::default()
+            },
+            message: String::from("gg"),
+            ..Default::default()
+        };
+        assert!(queue.enqueue_from_event(&short_msg, &cfg).await.is_none());
+
+        let emoji_msg = KickEvent {
+            kind: EventKind::Chat,
+            user: ChatUser {
+                username: String::from("sub1"),
+                roles: vec![ChatRole::Subscriber],
+                ..Default::default()
+            },
+            message: String::from("🔥💯🚀"),
+            ..Default::default()
+        };
+        assert!(queue.enqueue_from_event(&emoji_msg, &cfg).await.is_none());
     }
 }

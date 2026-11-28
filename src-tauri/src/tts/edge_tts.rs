@@ -208,22 +208,29 @@ impl EdgeTtsClient {
              Path:speech.config\r\n\r\n\
              {{\"context\":{{\"synthesis\":{{\"audio\":{{\"metadataoptions\":{{\"sentenceBoundaryEnabled\":\"false\",\"wordBoundaryEnabled\":\"false\"}},\"outputFormat\":\"audio-24khz-48kbitrate-mono-mp3\"}}}}}}}}\r\n"
         );
-        write
-            .send(Message::Text(config_msg.into()))
-            .await
-            .map_err(|err| AppError::Tts(format!("edge tts config send failed: {err}")))?;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(8),
+            write.send(Message::Text(config_msg.into())),
+        )
+        .await
+        .map_err(|_| AppError::Tts(String::from("edge tts config send timed out")))?
+        .map_err(|err| AppError::Tts(format!("edge tts config send failed: {err}")))?;
 
         let req_id = uuid::Uuid::new_v4().simple().to_string();
         let ssml = build_ssml(clean_voice, speed, pitch, text);
         let ssml_msg = format!(
             "X-RequestId:{req_id}\r\nContent-Type:application/ssml+xml\r\nX-Timestamp:{timestamp}Z\r\nPath:ssml\r\n\r\n{ssml}"
         );
-        write
-            .send(Message::Text(ssml_msg.into()))
-            .await
-            .map_err(|err| AppError::Tts(format!("edge tts ssml send failed: {err}")))?;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(8),
+            write.send(Message::Text(ssml_msg.into())),
+        )
+        .await
+        .map_err(|_| AppError::Tts(String::from("edge tts ssml send timed out")))?
+        .map_err(|err| AppError::Tts(format!("edge tts ssml send failed: {err}")))?;
 
         let mut audio = Vec::new();
+        let mut saw_turn_end = false;
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(12);
 
         while tokio::time::Instant::now() < deadline {
@@ -245,6 +252,7 @@ impl EdgeTtsClient {
                 }
                 Ok(Some(Ok(Message::Text(txt)))) => {
                     if txt.contains("Path:turn.end") {
+                        saw_turn_end = true;
                         break;
                     }
                 }
@@ -252,11 +260,14 @@ impl EdgeTtsClient {
                 Ok(Some(Err(err))) => {
                     return Err(AppError::Tts(format!("edge tts stream error: {err}")));
                 }
-                Err(_) => break,
+                Err(_) => return Err(AppError::Tts(String::from("edge tts timed out waiting for audio"))),
                 _ => {}
             }
         }
 
+        if !saw_turn_end {
+            return Err(AppError::Tts(String::from("edge tts stream truncated before turn.end")));
+        }
         if audio.is_empty() {
             return Err(AppError::Tts(format!(
                 "edge tts returned empty audio (client {EDGE_CHROMIUM_FULL_VERSION})"
@@ -304,9 +315,17 @@ fn build_ssml(voice_id: &str, speed: f32, pitch: i32, text: &str) -> String {
     } else {
         format!("{pitch_clamped}Hz")
     };
+    let lang_parts: Vec<&str> = voice_id.split('-').collect();
+    let ssml_lang = if lang_parts.len() >= 2 {
+        format!("{}-{}", lang_parts[0], lang_parts[1])
+    } else {
+        String::from("es-AR")
+    };
+    let safe_voice = escape_xml(voice_id);
+    let safe_lang = escape_xml(&ssml_lang);
     let escaped = escape_xml(text);
     format!(
-        "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='es-AR'><voice name='{voice_id}'><prosody pitch='{pitch_str}' rate='{rate_str}' volume='+0%'>{escaped}</prosody></voice></speak>"
+        "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='{safe_lang}'><voice name='{safe_voice}'><prosody pitch='{pitch_str}' rate='{rate_str}' volume='+0%'>{escaped}</prosody></voice></speak>"
     )
 }
 

@@ -1,6 +1,7 @@
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 use tokio::sync::Mutex;
 
@@ -56,6 +57,7 @@ impl MemLru {
 pub struct TtsAudioCache {
     cache_dir: PathBuf,
     mem: Mutex<MemLru>,
+    writes_since_prune: AtomicUsize,
 }
 
 impl TtsAudioCache {
@@ -63,6 +65,7 @@ impl TtsAudioCache {
         Self {
             cache_dir,
             mem: Mutex::new(MemLru::default()),
+            writes_since_prune: AtomicUsize::new(0),
         }
     }
 
@@ -120,8 +123,15 @@ impl TtsAudioCache {
         {
             if tokio::fs::rename(&tmp, &file).await.is_err() {
                 let _ = tokio::fs::remove_file(&tmp).await;
-            } else {
-                prune_disk_dir(&dir).await;
+            } else if self
+                .writes_since_prune
+                .fetch_add(1, Ordering::Relaxed)
+                .is_multiple_of(16)
+            {
+                let prune_dir = dir.clone();
+                tokio::spawn(async move {
+                    prune_disk_dir(&prune_dir).await;
+                });
             }
         }
     }
@@ -168,12 +178,14 @@ async fn prune_disk_dir(dir: &Path) {
         return;
     }
     items.sort_by_key(|item| item.2);
+    let mut remaining = items.len();
     for (path, len, _) in items {
-        if total <= MAX_DISK_BYTES as u64 {
+        if remaining <= MAX_DISK_ENTRIES && total <= MAX_DISK_BYTES as u64 {
             break;
         }
         if tokio::fs::remove_file(&path).await.is_ok() {
             total = total.saturating_sub(len);
+            remaining = remaining.saturating_sub(1);
         }
     }
 }
