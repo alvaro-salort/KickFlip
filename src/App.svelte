@@ -68,8 +68,72 @@
   let toastMessage = $state('');
   let pendingUpdate = $state<UpdateAvailableEvent | null>(null);
   let installingUpdate = $state(false);
+  let toastTimer: ReturnType<typeof setTimeout> | null = null;
   let activeAudio: HTMLAudioElement | null = null;
+  let activeAudioCleanup: (() => void) | null = null;
+  let localTtsQueue: TtsPlayPayload[] = [];
+  let localTtsPlaying = false;
+  let localTtsWatchdog: ReturnType<typeof setTimeout> | null = null;
+  let ytIframeEl = $state<HTMLIFrameElement | null>(null);
+  let lastYtEndedKey = '';
+  let disposed = false;
   const unsubs: Array<() => void> = [];
+
+  const activeYtVideoId = $derived(
+    music?.currentRequest && music.requestPlaying ? music.currentRequest.videoId : ''
+  );
+  const ytOrigin = $derived(
+    typeof window !== 'undefined' && window.location?.origin ? window.location.origin : ''
+  );
+
+  function postYtCommand(func: string, args: unknown[] = []): void {
+    ytIframeEl?.contentWindow?.postMessage(
+      JSON.stringify({ event: 'command', func, args }),
+      'https://www.youtube.com'
+    );
+  }
+
+  function handleYtLoad(): void {
+    ytIframeEl?.contentWindow?.postMessage(
+      JSON.stringify({ event: 'listening', id: 1 }),
+      'https://www.youtube.com'
+    );
+    const vol = Math.max(0, Math.min(100, config?.music.volume ?? 65));
+    postYtCommand('setVolume', [vol]);
+  }
+
+  function handleYtMessage(ev: MessageEvent): void {
+    if (ev.origin !== 'https://www.youtube.com' || typeof ev.data !== 'string') return;
+    let payload: { event?: string; info?: { playerState?: number } };
+    try {
+      payload = JSON.parse(ev.data);
+    } catch {
+      return;
+    }
+    if (payload.event === 'onReady') {
+      const vol = Math.max(0, Math.min(100, config?.music.volume ?? 65));
+      postYtCommand('setVolume', [vol]);
+      return;
+    }
+    if (payload.event === 'infoDelivery' && payload.info?.playerState === 0) {
+      const trackKey = `${music?.currentRequest?.id ?? ''}:${activeYtVideoId}`;
+      if (!trackKey || lastYtEndedKey === trackKey) return;
+      lastYtEndedKey = trackKey;
+      api
+        .skipMusicTrack()
+        .then((nextMusic) => {
+          music = nextMusic;
+        })
+        .catch(() => {});
+    }
+  }
+
+  $effect(() => {
+    const vol = config?.music.volume;
+    if (vol != null && activeYtVideoId) {
+      postYtCommand('setVolume', [Math.max(0, Math.min(100, vol))]);
+    }
+  });
 
   const navItems: Array<{ id: TabId; label: string; icon: IconName; keywords: string }> = [
     { id: 'home', label: t('nav.home'), icon: 'home', keywords: 'inicio resumen panel home' },
@@ -83,26 +147,34 @@
   ];
 
   function notify(msg: string): void {
+    if (toastTimer) clearTimeout(toastTimer);
     toastMessage = msg;
-    setTimeout(() => {
-      if (toastMessage === msg) toastMessage = '';
+    toastTimer = setTimeout(() => {
+      toastMessage = '';
+      toastTimer = null;
     }, 2400);
   }
 
-  async function saveConfig(next: AppConfig): Promise<void> {
+  async function saveConfig(next: AppConfig): Promise<boolean> {
     try {
       const saved = await api.saveConfig(next);
       config = saved;
       notify('Configuración guardada');
+      return true;
     } catch (err) {
       notify(String(err));
+      return false;
     }
   }
 
   async function handleConnectToggle(): Promise<void> {
     if (!status) return;
     if (status.state === 'connected' || status.state === 'connecting' || status.state === 'reconnecting') {
-      status = await api.disconnectKick();
+      try {
+        status = await api.disconnectKick();
+      } catch (err) {
+        notify(String(err));
+      }
       return;
     }
     const slug = channelInput.trim();
@@ -121,7 +193,15 @@
   }
 
   async function toggleMuteTts(): Promise<void> {
-    ttsStatus = await api.setTtsMuted(!ttsStatus.muted);
+    const wantMuted = !ttsStatus.muted;
+    if (wantMuted) {
+      clearLocalTts();
+    }
+    try {
+      ttsStatus = await api.setTtsMuted(wantMuted);
+    } catch (err) {
+      notify(String(err));
+    }
   }
 
   async function togglePauseAlerts(): Promise<void> {
@@ -140,7 +220,7 @@
     e.preventDefault();
     const q = searchQuery.trim().toLowerCase();
     if (!q) return;
-    if ('ajustes configuracion sesion backup'.includes(q) || q.includes('ajuste')) {
+    if ((q.length >= 3 && 'ajustes configuracion sesion backup'.includes(q)) || q.includes('ajuste')) {
       activeTab = 'settings';
       searchQuery = '';
       return;
@@ -165,35 +245,110 @@
     window.dispatchEvent(new CustomEvent('kickflip:local-tts-done'));
   }
 
-  function playLocalTts(payload: TtsPlayPayload): void {
-    if (payload.target === 'overlayOnly') {
+  function releaseLocalAudio(): void {
+    if (localTtsWatchdog) {
+      clearTimeout(localTtsWatchdog);
+      localTtsWatchdog = null;
+    }
+    if (activeAudioCleanup) {
+      activeAudioCleanup();
+      activeAudioCleanup = null;
+    }
+    if (activeAudio) {
+      try {
+        activeAudio.pause();
+        activeAudio.removeAttribute('src');
+        activeAudio.load();
+      } catch {
+        // Elemento ya liberado
+      }
+      activeAudio = null;
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+  }
+
+  function clearLocalTts(): void {
+    localTtsQueue = [];
+    localTtsPlaying = false;
+    releaseLocalAudio();
+    emitLocalTtsDone();
+  }
+
+  function finishLocalTtsStep(): void {
+    releaseLocalAudio();
+    localTtsPlaying = false;
+    if (localTtsQueue.length > 0 && !ttsStatus.muted) {
+      pumpLocalTts();
+    } else {
+      emitLocalTtsDone();
+    }
+  }
+
+  function pumpLocalTts(): void {
+    if (localTtsPlaying || ttsStatus.muted) return;
+    const payload = localTtsQueue.shift();
+    if (!payload) {
       emitLocalTtsDone();
       return;
     }
-    if (activeAudio) {
-      activeAudio.pause();
-      activeAudio = null;
-    }
+    localTtsPlaying = true;
+    localTtsWatchdog = setTimeout(finishLocalTtsStep, 20000);
+
     if (!payload.useWebSpeech && payload.audioUrl) {
       const audio = new Audio(payload.audioUrl);
       audio.volume = Math.max(0, Math.min(1, payload.volume));
+      let settled = false;
+      const done = (): void => {
+        if (settled) return;
+        settled = true;
+        finishLocalTtsStep();
+      };
+      audio.addEventListener('ended', done);
+      audio.addEventListener('error', done);
       activeAudio = audio;
-      audio.addEventListener('ended', emitLocalTtsDone, { once: true });
-      audio.addEventListener('error', emitLocalTtsDone, { once: true });
-      audio.play().catch(emitLocalTtsDone);
+      activeAudioCleanup = () => {
+        settled = true;
+        audio.removeEventListener('ended', done);
+        audio.removeEventListener('error', done);
+      };
+      audio.play().catch(done);
       return;
     }
+
     if ('speechSynthesis' in window) {
       const utter = new SpeechSynthesisUtterance(payload.text);
       utter.lang = 'es-ES';
       utter.rate = payload.speed || 1;
       utter.volume = Math.max(0, Math.min(1, payload.volume));
-      utter.onend = emitLocalTtsDone;
-      utter.onerror = emitLocalTtsDone;
+      let settled = false;
+      const done = (): void => {
+        if (settled) return;
+        settled = true;
+        utter.onend = null;
+        utter.onerror = null;
+        finishLocalTtsStep();
+      };
+      utter.onend = done;
+      utter.onerror = done;
       window.speechSynthesis.speak(utter);
       return;
     }
-    emitLocalTtsDone();
+
+    finishLocalTtsStep();
+  }
+
+  function playLocalTts(payload: TtsPlayPayload): void {
+    if (payload.target === 'overlayOnly' || ttsStatus.muted) {
+      if (!localTtsPlaying) emitLocalTtsDone();
+      return;
+    }
+    if (localTtsQueue.length >= 25) {
+      localTtsQueue = localTtsQueue.slice(-24);
+    }
+    localTtsQueue.push(payload);
+    pumpLocalTts();
   }
 
   function statusLabel(state?: KickStatusSnapshot['state']): string {
@@ -213,64 +368,87 @@
 
   onMount(async () => {
     window.addEventListener('keydown', handleGlobalKeydown);
-    const initial = await api.getBootState();
-    boot = initial;
-    config = initial.config;
-    status = initial.status;
-    channelInput = initial.config.channelSlug;
-    events = initial.recentEvents;
-    ttsStatus = initial.ttsStatus;
-    music = initial.music;
-    modLogs = initial.modLogs;
-    labels = initial.labels;
-    overlayBaseUrl = initial.overlayBaseUrl;
+    window.addEventListener('message', handleYtMessage);
+    try {
+      const initial = await api.getBootState();
+      if (disposed) return;
+      boot = initial;
+      config = initial.config;
+      status = initial.status;
+      channelInput = initial.config.channelSlug;
+      events = initial.recentEvents;
+      ttsStatus = initial.ttsStatus;
+      music = initial.music;
+      modLogs = initial.modLogs;
+      labels = initial.labels;
+      overlayBaseUrl = initial.overlayBaseUrl;
 
-    unsubs.push(
-      await subscribe('kickflip:status', (payload) => {
-        status = payload as KickStatusSnapshot;
-      }),
-      await subscribe('kickflip:event', (payload) => {
-        const ev = payload as KickEvent;
-        events = [ev, ...events].slice(0, 200);
-        if (ev.test) return;
-        if (ev.kind === 'follow') {
-          labels = { ...labels, followers: ev.amount || labels.followers + 1, latestFollower: ev.user.displayName };
-        } else if (ev.kind === 'sub') {
-          labels = { ...labels, subsSession: labels.subsSession + 1, latestSub: ev.user.displayName };
-        } else if (ev.kind === 'giftSub') {
-          labels = { ...labels, subsSession: labels.subsSession + Math.max(1, ev.amount) };
-        } else if (ev.kind === 'kicks') {
-          labels = { ...labels, kicksSession: labels.kicksSession + ev.amount };
-        }
-      }),
-      await subscribe('kickflip:tts-status', (payload) => {
-        ttsStatus = payload as TtsStatus;
-      }),
-      await subscribe('kickflip:tts-play', (payload) => {
-        playLocalTts(payload as TtsPlayPayload);
-      }),
-      await subscribe('kickflip:tts-skip', () => {
-        if (activeAudio) {
-          activeAudio.pause();
-          activeAudio = null;
-        }
-        if ('speechSynthesis' in window) window.speechSynthesis.cancel();
-        emitLocalTtsDone();
-      }),
-      await subscribe('kickflip:music', (payload) => {
-        music = payload as MusicSnapshot;
-      }),
-      await subscribe('kickflip:automod', (payload) => {
-        modLogs = payload as ModLogEntry[];
-      }),
-      await subscribe('kickflip:update-available', (payload) => {
-        pendingUpdate = payload as UpdateAvailableEvent;
-      })
-    );
+      const subs = await Promise.all([
+        subscribe('kickflip:status', (payload) => {
+          status = payload as KickStatusSnapshot;
+        }),
+        subscribe('kickflip:config', (payload) => {
+          config = payload as AppConfig;
+        }),
+        subscribe('kickflip:event', (payload) => {
+          const ev = payload as KickEvent;
+          if (ev.kind === 'messageDeleted') {
+            events = events.filter((item) => item.id !== ev.message);
+            return;
+          }
+          if (events.some((item) => item.id === ev.id)) return;
+          events = [ev, ...events].slice(0, 200);
+          if (ev.test) return;
+          if (ev.kind === 'follow') {
+            labels = { ...labels, followers: ev.amount || labels.followers + 1, latestFollower: ev.user.displayName };
+          } else if (ev.kind === 'sub') {
+            labels = { ...labels, subsSession: labels.subsSession + 1, latestSub: ev.user.displayName };
+          } else if (ev.kind === 'giftSub') {
+            labels = { ...labels, subsSession: labels.subsSession + Math.max(1, ev.amount) };
+          } else if (ev.kind === 'kicks') {
+            labels = { ...labels, kicksSession: labels.kicksSession + ev.amount };
+          }
+        }),
+        subscribe('kickflip:tts-status', (payload) => {
+          const next = payload as TtsStatus;
+          ttsStatus = next;
+          if (next.muted) {
+            clearLocalTts();
+          }
+        }),
+        subscribe('kickflip:tts-play', (payload) => {
+          playLocalTts(payload as TtsPlayPayload);
+        }),
+        subscribe('kickflip:tts-skip', () => {
+          clearLocalTts();
+        }),
+        subscribe('kickflip:music', (payload) => {
+          music = payload as MusicSnapshot;
+        }),
+        subscribe('kickflip:automod', (payload) => {
+          modLogs = payload as ModLogEntry[];
+        }),
+        subscribe('kickflip:update-available', (payload) => {
+          pendingUpdate = payload as UpdateAvailableEvent;
+        })
+      ]);
+
+      if (disposed) {
+        for (const off of subs) off();
+      } else {
+        unsubs.push(...subs);
+      }
+    } catch (err) {
+      notify(String(err));
+    }
   });
 
   onDestroy(() => {
+    disposed = true;
+    if (toastTimer) clearTimeout(toastTimer);
+    clearLocalTts();
     window.removeEventListener('keydown', handleGlobalKeydown);
+    window.removeEventListener('message', handleYtMessage);
     for (const off of unsubs) off();
   });
 </script>
@@ -347,6 +525,33 @@
     </div>
 
     <div class="sidebar-footer">
+      {#if pendingUpdate}
+        <button
+          type="button"
+          class="update-tray-btn"
+          disabled={installingUpdate}
+          aria-label={`Descargar actualización (v${pendingUpdate.version})`}
+          data-tooltip={installingUpdate
+            ? 'Descargando actualización...'
+            : `Nueva actualización disponible · v${pendingUpdate.version}`}
+          onclick={async () => {
+            if (installingUpdate) return;
+            installingUpdate = true;
+            try {
+              await api.installUpdate();
+            } catch (err) {
+              notify(String(err));
+              installingUpdate = false;
+            }
+          }}
+        >
+          <span class="update-tray-icon">
+            <NavIcon name="download" size={18} />
+            <span class="update-dot" aria-hidden="true"></span>
+          </span>
+        </button>
+      {/if}
+
       <button
         type="button"
         class="nav-item"
@@ -381,26 +586,6 @@
       </form>
 
       <div class="topbar-actions">
-        {#if pendingUpdate}
-          <button
-            type="button"
-            class="btn btn-primary"
-            disabled={installingUpdate}
-            onclick={async () => {
-              installingUpdate = true;
-              notify(`Descargando KickFlip ${pendingUpdate?.version ?? ''}...`);
-              try {
-                await api.installUpdate();
-              } catch (err) {
-                installingUpdate = false;
-                notify(String(err));
-              }
-            }}
-          >
-            {installingUpdate ? 'Actualizando...' : `Actualizar a v${pendingUpdate.version}`}
-          </button>
-        {/if}
-
         <button
           type="button"
           class="btn btn-secondary"
@@ -456,11 +641,27 @@
           {status}
           onSave={saveConfig}
           onUpdateStatus={(s) => (status = s)}
+          onUpdateAvailable={(u) => (pendingUpdate = u)}
+          onConfigImported={(c) => {
+            config = c;
+            channelInput = c.channelSlug;
+          }}
           onNotify={notify}
         />
       {/if}
     </main>
   </div>
+
+  {#if activeYtVideoId}
+    <iframe
+      bind:this={ytIframeEl}
+      class="yt-bg-player"
+      title="Reproductor Song Request"
+      src={`https://www.youtube.com/embed/${activeYtVideoId}?autoplay=1&enablejsapi=1&origin=${encodeURIComponent(ytOrigin)}`}
+      allow="autoplay; encrypted-media"
+      onload={handleYtLoad}
+    ></iframe>
+  {/if}
 
   {#if toastMessage}
     <div class="toast" role="status" aria-live="polite">
@@ -657,6 +858,79 @@
     gap: 8px;
   }
 
+  .update-tray-btn {
+    position: relative;
+    width: 38px;
+    height: 36px;
+    padding: 0;
+    border-radius: var(--radius-md);
+    border: 1px solid rgba(83, 252, 24, 0.35);
+    background-color: rgba(83, 252, 24, 0.1);
+    color: var(--kick-neon);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background-color var(--dur-fast) var(--ease-state),
+      border-color var(--dur-fast) var(--ease-state);
+  }
+
+  .update-tray-btn:hover:not(:disabled),
+  .update-tray-btn:focus-visible:not(:disabled) {
+    background-color: rgba(83, 252, 24, 0.18);
+    border-color: var(--kick-neon);
+  }
+
+  .update-tray-btn:disabled {
+    opacity: 0.6;
+    cursor: wait;
+  }
+
+  .update-tray-icon {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .update-dot {
+    position: absolute;
+    top: -3px;
+    right: -4px;
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    background-color: var(--kick-neon);
+    box-shadow: 0 0 0 2px var(--bg-sidebar);
+  }
+
+  .update-tray-btn::after {
+    content: attr(data-tooltip);
+    position: absolute;
+    left: 0;
+    bottom: calc(100% + 8px);
+    padding: 6px 10px;
+    border-radius: var(--radius-sm);
+    background-color: #111b0d;
+    border: 1px solid rgba(83, 252, 24, 0.38);
+    color: var(--text-primary);
+    font-size: 0.75rem;
+    font-weight: 600;
+    white-space: nowrap;
+    pointer-events: none;
+    opacity: 0;
+    transform: translateY(4px);
+    transition: opacity 0.14s ease, transform 0.14s ease;
+    z-index: 60;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+  }
+
+  .update-tray-btn:hover::after,
+  .update-tray-btn:focus-visible::after {
+    opacity: 1;
+    transform: translateY(0);
+  }
+
   .main-pane {
     position: relative;
     flex: 1;
@@ -707,13 +981,23 @@
     height: 64px;
     padding: 0 28px;
     border-bottom: 1px solid var(--border-subtle);
-    background-color: rgba(13, 22, 9, 0.8);
-    backdrop-filter: blur(8px);
+    background-color: var(--bg-asphalt);
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 16px;
     flex-shrink: 0;
+  }
+
+  .yt-bg-player {
+    position: fixed;
+    width: 1px;
+    height: 1px;
+    bottom: 0;
+    right: 0;
+    opacity: 0;
+    pointer-events: none;
+    border: 0;
   }
 
   .search-wrap {

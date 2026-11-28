@@ -184,6 +184,25 @@ export interface GoalConfig {
   accentColor: string;
 }
 
+export type BrbSocialPlatform = 'kick' | 'instagram' | 'x' | 'youtube' | 'tiktok' | 'discord';
+
+export interface BrbSocialLink {
+  platform: BrbSocialPlatform | string;
+  handle: string;
+}
+
+export interface BrbOverlayConfig {
+  showTitle: boolean;
+  title: string;
+  subtitle: string;
+  accentColor: string;
+  showSocials: boolean;
+  socials: BrbSocialLink[];
+  countdownEnabled: boolean;
+  countdownMinutes: number;
+  countdownEndsAt: number;
+}
+
 export interface OverlaysConfig {
   chatTheme: string;
   chatFontSize: number;
@@ -191,6 +210,7 @@ export interface OverlaysConfig {
   chatFadeSeconds: number;
   alertsPaused: boolean;
   goals: Record<string, GoalConfig>;
+  brb: BrbOverlayConfig;
 }
 
 export interface MusicConfig {

@@ -4,25 +4,91 @@
   import NavIcon from '../components/NavIcon.svelte';
   import { api } from '../lib/api';
   import { t } from '../lib/i18n';
-  import type { AppConfig, OverlaysConfig } from '../lib/types';
+  import type { AppConfig, BrbOverlayConfig, OverlaysConfig } from '../lib/types';
 
-  type WidgetId = 'alerts' | 'chat' | 'goals' | 'labels' | 'nowplaying';
+  type WidgetId = 'alerts' | 'chat' | 'goals' | 'labels' | 'nowplaying' | 'brb';
+
+  const DEFAULT_BRB: BrbOverlayConfig = {
+    showTitle: true,
+    title: 'YA EMPEZAMOS',
+    subtitle: 'Preparando el stream · En breve arrancamos',
+    accentColor: '#53FC18',
+    showSocials: false,
+    socials: [
+      { platform: 'kick', handle: '' },
+      { platform: 'instagram', handle: '' },
+      { platform: 'x', handle: '' },
+      { platform: 'youtube', handle: '' }
+    ],
+    countdownEnabled: false,
+    countdownMinutes: 5,
+    countdownEndsAt: 0
+  };
+
+  const BRB_PRESETS = [
+    {
+      label: 'Ya empezamos',
+      title: 'YA EMPEZAMOS',
+      subtitle: 'Preparando el stream · En breve arrancamos'
+    },
+    {
+      label: 'Ya volvemos',
+      title: 'YA VOLVEMOS',
+      subtitle: 'Pausa corta · No te vayas del stream'
+    },
+    {
+      label: 'Gracias por pasar',
+      title: 'GRACIAS POR PASAR',
+      subtitle: 'Nos vemos en el próximo directo'
+    }
+  ] as const;
 
   interface Props {
     config: AppConfig;
     overlayBaseUrl: string;
-    onSave: (next: AppConfig) => Promise<void>;
+    onSave: (next: AppConfig) => Promise<boolean>;
     onNotify: (msg: string) => void;
   }
 
   let { config, overlayBaseUrl, onSave, onNotify }: Props = $props();
-  let overlays = $state<OverlaysConfig>(untrack(() => $state.snapshot(config.overlays)));
+  let overlays = $state<OverlaysConfig>(
+    untrack(() => {
+      const snap = $state.snapshot(config.overlays);
+      return {
+        ...snap,
+        brb: snap.brb ? { ...DEFAULT_BRB, ...snap.brb } : structuredClone(DEFAULT_BRB)
+      };
+    })
+  );
   let selectedId = $state<WidgetId>('alerts');
   let selectedLabel = $state('latest_follower');
   let selectedGoal = $state('followers');
   let showUrlDetails = $state(false);
   let testing = $state(false);
   let testTimer: ReturnType<typeof setTimeout> | null = null;
+  let brbPreviewTimer: ReturnType<typeof setTimeout> | null = null;
+  let previewIframe = $state<HTMLIFrameElement | null>(null);
+  let brbPreviewWidth = $state(560);
+  const brbPreviewScale = $derived(Math.max(0.1, brbPreviewWidth / 1920));
+
+  function pushBrbPreview(): void {
+    if (selectedId !== 'brb' || !overlays.brb || !previewIframe?.contentWindow) return;
+    previewIframe.contentWindow.postMessage(
+      { type: 'kickflip:brb-preview', brb: $state.snapshot(overlays.brb) },
+      '*'
+    );
+  }
+
+  $effect(() => {
+    if (selectedId === 'brb' && overlays.brb) {
+      const snap = $state.snapshot(overlays.brb);
+      if (brbPreviewTimer) clearTimeout(brbPreviewTimer);
+      brbPreviewTimer = setTimeout(() => {
+        brbPreviewTimer = null;
+        previewIframe?.contentWindow?.postMessage({ type: 'kickflip:brb-preview', brb: snap }, '*');
+      }, 120);
+    }
+  });
 
   function finishTest(): void {
     if (testTimer) {
@@ -35,7 +101,7 @@
   async function runTest(): Promise<void> {
     if (testing || !activeWidget.testKind) return;
     testing = true;
-    const maxWait = activeWidget.testKind === 'kicks' ? 5400 : 1400;
+    const maxWait = activeWidget.id === 'alerts' ? 5400 : 1400;
     testTimer = setTimeout(finishTest, maxWait);
     try {
       await api.triggerQuickTestEvent(activeWidget.testKind);
@@ -46,6 +112,13 @@
   }
 
   function handleWindowMessage(ev: MessageEvent): void {
+    if (
+      ev.origin !== window.location.origin &&
+      !ev.origin.startsWith('http://127.0.0.1:') &&
+      !ev.origin.startsWith('http://localhost:')
+    ) {
+      return;
+    }
     if (ev.data?.type === 'kickflip:preview-alert-done') {
       finishTest();
     }
@@ -57,6 +130,10 @@
 
   onDestroy(() => {
     window.removeEventListener('message', handleWindowMessage);
+    if (brbPreviewTimer) {
+      clearTimeout(brbPreviewTimer);
+      brbPreviewTimer = null;
+    }
     finishTest();
   });
 
@@ -70,7 +147,7 @@
       obsSize: '800×400',
       url: `${overlayBaseUrl}/alerts?token=${tok}`,
       path: '/alerts',
-      testKind: 'kicks' as const
+      testKind: 'follow' as const
     },
     {
       id: 'chat' as const,
@@ -88,7 +165,7 @@
       obsSize: '500×120',
       url: `${overlayBaseUrl}/goals?goal=${selectedGoal}&token=${tok}`,
       path: `/goals?goal=${selectedGoal}`,
-      testKind: 'follow' as const
+      testKind: null
     },
     {
       id: 'labels' as const,
@@ -107,16 +184,57 @@
       url: `${overlayBaseUrl}/nowplaying?token=${tok}`,
       path: '/nowplaying',
       testKind: null
+    },
+    {
+      id: 'brb' as const,
+      name: t('overlays.brbName'),
+      desc: 'Ya empezamos, BRB o cierre con loop animado',
+      obsSize: '1920×1080',
+      url: `${overlayBaseUrl}/brb?token=${tok}`,
+      path: '/brb',
+      testKind: null
     }
   ]);
+
+  function applyBrbPreset(title: string, subtitle: string): void {
+    overlays.brb.showTitle = true;
+    overlays.brb.title = title;
+    overlays.brb.subtitle = subtitle;
+  }
+
+  async function startBrbCountdown(): Promise<void> {
+    const mins = Math.min(180, Math.max(1, Number(overlays.brb.countdownMinutes) || 5));
+    overlays.brb.countdownMinutes = mins;
+    overlays.brb.countdownEnabled = true;
+    overlays.brb.countdownEndsAt = Date.now() + mins * 60_000;
+    await save();
+  }
+
+  async function stopBrbCountdown(): Promise<void> {
+    overlays.brb.countdownEndsAt = 0;
+    await save();
+  }
+
+  function addBrbSocial(): void {
+    if (overlays.brb.socials.length >= 6) return;
+    overlays.brb.socials = [...overlays.brb.socials, { platform: 'kick', handle: '' }];
+  }
+
+  function removeBrbSocial(index: number): void {
+    overlays.brb.socials = overlays.brb.socials.filter((_, i) => i !== index);
+  }
 
   const activeWidget = $derived(
     widgetCards.find((w) => w.id === selectedId) ?? widgetCards[0]
   );
 
   async function copyUrl(url: string): Promise<void> {
-    await navigator.clipboard.writeText(url);
-    onNotify('URL copiada — en OBS agregá "Navegador" y pegala');
+    try {
+      await navigator.clipboard.writeText(url);
+      onNotify('URL copiada — en OBS agregá "Navegador" y pegala');
+    } catch (err) {
+      onNotify(String(err));
+    }
   }
 
   async function openExternal(url: string): Promise<void> {
@@ -127,8 +245,25 @@
     }
   }
 
-  async function save(): Promise<void> {
-    await onSave({ ...$state.snapshot(config), overlays: $state.snapshot(overlays) });
+  async function save(): Promise<boolean> {
+    const latest = $state.snapshot(config);
+    const snap = $state.snapshot(overlays);
+    snap.chatFontSize = Math.min(28, Math.max(12, Math.round(Number(snap.chatFontSize) || 16)));
+    snap.alertsPaused = latest.overlays.alertsPaused;
+    for (const [k, goal] of Object.entries(snap.goals)) {
+      goal.target = Math.max(1, Math.round(Number(goal.target) || 1));
+      if (latest.overlays.goals[k]) {
+        goal.current = latest.overlays.goals[k].current;
+      }
+    }
+    if (snap.brb) {
+      snap.brb.countdownMinutes = Math.min(
+        180,
+        Math.max(1, Math.round(Number(snap.brb.countdownMinutes) || 5))
+      );
+    }
+    overlays = snap;
+    return await onSave({ ...latest, overlays: snap });
   }
 </script>
 
@@ -215,11 +350,25 @@
         </div>
       </div>
 
-      <iframe
-        class="preview-frame"
-        title="Vista previa overlay"
-        src={`${overlayBaseUrl}${activeWidget.path}${activeWidget.path.includes('?') ? '&' : '?'}token=${tok}&preview=1`}
-      ></iframe>
+      {#if selectedId === 'brb'}
+        <div class="brb-preview-shell" bind:clientWidth={brbPreviewWidth}>
+          <iframe
+            bind:this={previewIframe}
+            class="brb-scaled-frame"
+            style={`transform: scale(${brbPreviewScale});`}
+            title="Vista previa overlay"
+            src={`${overlayBaseUrl}${activeWidget.path}?token=${tok}&preview=1`}
+            onload={pushBrbPreview}
+          ></iframe>
+          <span class="preview-static-tag">Vista previa estática · En OBS corre animado</span>
+        </div>
+      {:else}
+        <iframe
+          class="preview-frame"
+          title="Vista previa overlay"
+          src={`${overlayBaseUrl}${activeWidget.path}${activeWidget.path.includes('?') ? '&' : '?'}token=${tok}&preview=1`}
+        ></iframe>
+      {/if}
 
       <div class="widget-controls">
         {#if selectedId === 'chat'}
@@ -272,6 +421,158 @@
           </label>
         {:else if selectedId === 'alerts'}
           <p class="muted">Personalizá sonidos, textos y reglas desde la pestaña Alertas.</p>
+        {:else if selectedId === 'brb'}
+          <div class="brb-controls">
+            <div class="brb-section">
+              <span class="muted">Escena rápida</span>
+              <div class="preset-row">
+                {#each BRB_PRESETS as preset (preset.label)}
+                  <button
+                    type="button"
+                    class="btn btn-secondary btn-sm"
+                    onclick={() => applyBrbPreset(preset.title, preset.subtitle)}
+                  >
+                    {preset.label}
+                  </button>
+                {/each}
+              </div>
+            </div>
+
+            <div class="brb-section">
+              <label class="check-row">
+                <input type="checkbox" bind:checked={overlays.brb.showTitle} />
+                <span>Mostrar título en pantalla</span>
+              </label>
+
+              {#if overlays.brb.showTitle}
+                <div class="two-cols">
+                  <label class="field">
+                    <span class="muted">Título principal</span>
+                    <input class="input" type="text" maxlength="60" bind:value={overlays.brb.title} />
+                  </label>
+                  <label class="field">
+                    <span class="muted">Subtítulo opcional</span>
+                    <input
+                      class="input"
+                      type="text"
+                      maxlength="90"
+                      placeholder="Dejalo vacío para ocultarlo"
+                      bind:value={overlays.brb.subtitle}
+                    />
+                  </label>
+                </div>
+              {/if}
+            </div>
+
+            <div class="brb-row-split">
+              <div class="field">
+                <span class="muted">Color de acento</span>
+                <div class="accent-row">
+                  <button
+                    type="button"
+                    class="accent-chip"
+                    class:is-active={overlays.brb.accentColor.toUpperCase() === '#53FC18'}
+                    onclick={() => (overlays.brb.accentColor = '#53FC18')}
+                  >
+                    <span class="swatch" style="background:#53FC18"></span>
+                    <span>Verde Kick</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="accent-chip"
+                    class:is-active={overlays.brb.accentColor.toUpperCase() === '#F7A678'}
+                    onclick={() => (overlays.brb.accentColor = '#F7A678')}
+                  >
+                    <span class="swatch" style="background:#F7A678"></span>
+                    <span>Atardecer</span>
+                  </button>
+                  <input
+                    class="color-picker"
+                    type="color"
+                    aria-label="Color de acento personalizado"
+                    bind:value={overlays.brb.accentColor}
+                  />
+                  <span class="mono hex-label">{overlays.brb.accentColor}</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="brb-section">
+              <label class="check-row">
+                <input type="checkbox" bind:checked={overlays.brb.countdownEnabled} />
+                <span>Mostrar cuenta regresiva</span>
+              </label>
+
+              {#if overlays.brb.countdownEnabled}
+                <div class="countdown-row">
+                  <label class="field countdown-mins">
+                    <span class="muted">Minutos</span>
+                    <input
+                      class="input tabular"
+                      type="number"
+                      min="1"
+                      max="180"
+                      bind:value={overlays.brb.countdownMinutes}
+                    />
+                  </label>
+                  <button type="button" class="btn btn-secondary btn-sm" onclick={startBrbCountdown}>
+                    Iniciar / Reiniciar
+                  </button>
+                  {#if overlays.brb.countdownEndsAt > 0}
+                    <button type="button" class="btn btn-ghost btn-sm" onclick={stopBrbCountdown}>
+                      Detener
+                    </button>
+                  {/if}
+                </div>
+              {/if}
+            </div>
+
+            <div class="brb-section">
+              <div class="socials-head">
+                <label class="check-row">
+                  <input type="checkbox" bind:checked={overlays.brb.showSocials} />
+                  <span>Mostrar redes sociales</span>
+                </label>
+                {#if overlays.brb.showSocials && overlays.brb.socials.length < 6}
+                  <button type="button" class="btn btn-secondary btn-sm" onclick={addBrbSocial}>
+                    + Agregar red
+                  </button>
+                {/if}
+              </div>
+
+              {#if overlays.brb.showSocials}
+                <div class="socials-list">
+                  {#each overlays.brb.socials as social, i (i)}
+                    <div class="social-edit-row">
+                      <select class="select social-plat" bind:value={social.platform}>
+                        <option value="kick">Kick</option>
+                        <option value="instagram">Instagram</option>
+                        <option value="x">X / Twitter</option>
+                        <option value="youtube">YouTube</option>
+                        <option value="tiktok">TikTok</option>
+                        <option value="discord">Discord</option>
+                      </select>
+                      <input
+                        class="input"
+                        type="text"
+                        maxlength="60"
+                        placeholder="@tuusuario (vacío = oculto)"
+                        bind:value={social.handle}
+                      />
+                      <button
+                        type="button"
+                        class="btn btn-ghost btn-sm"
+                        title="Quitar red"
+                        onclick={() => removeBrbSocial(i)}
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  {/each}
+                </div>
+              {/if}
+            </div>
+          </div>
         {:else}
           <p class="muted">Se actualiza automáticamente con lo que suena en tu PC o la cola de Música.</p>
         {/if}
@@ -439,5 +740,135 @@
       linear-gradient(-45deg, transparent 75%, #101417 75%);
     background-size: 16px 16px;
     background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+  }
+  .brb-preview-shell {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    overflow: hidden;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    background-color: #101417;
+  }
+
+  .brb-scaled-frame {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 1920px;
+    height: 1080px;
+    transform-origin: top left;
+    border: 0;
+    pointer-events: none;
+  }
+
+  .preview-static-tag {
+    position: absolute;
+    left: 8px;
+    bottom: 8px;
+    padding: 3px 8px;
+    border-radius: var(--radius-sm);
+    background: rgba(13, 18, 12, 0.78);
+    border: 1px solid var(--border-subtle);
+    font-size: 0.72rem;
+    color: var(--text-secondary);
+    pointer-events: none;
+  }
+
+  .brb-controls,
+  .brb-section,
+  .socials-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .brb-section {
+    padding-top: 8px;
+    border-top: 1px solid var(--border-subtle);
+  }
+
+  .preset-row,
+  .accent-row,
+  .countdown-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .socials-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .check-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+    font-weight: 500;
+  }
+
+  .btn-sm {
+    padding: 6px 10px;
+    font-size: var(--text-sm);
+  }
+
+  .accent-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 10px;
+    border-radius: var(--radius-sm);
+    background-color: var(--bg-asphalt);
+    border: 1px solid var(--border-subtle);
+    color: var(--text-primary);
+    font-size: var(--text-sm);
+    cursor: pointer;
+  }
+
+  .accent-chip.is-active {
+    border-color: var(--kick-neon);
+    background-color: var(--kick-neon-dim);
+  }
+
+  .swatch {
+    width: 12px;
+    height: 12px;
+    border-radius: 3px;
+    border: 1px solid rgba(255, 255, 255, 0.25);
+  }
+
+  .color-picker {
+    width: 36px;
+    height: 30px;
+    padding: 2px;
+    background: var(--bg-asphalt);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    cursor: pointer;
+  }
+
+  .hex-label {
+    font-size: 0.78rem;
+    color: var(--text-secondary);
+  }
+
+  .countdown-mins {
+    width: 96px;
+  }
+
+  .countdown-row {
+    align-items: flex-end;
+  }
+
+  .social-edit-row {
+    display: grid;
+    grid-template-columns: 130px 1fr auto;
+    gap: 8px;
+    align-items: center;
   }
 </style>

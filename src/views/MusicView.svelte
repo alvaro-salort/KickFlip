@@ -8,7 +8,7 @@
   interface Props {
     config: AppConfig;
     music: MusicSnapshot | null;
-    onSave: (next: AppConfig) => Promise<void>;
+    onSave: (next: AppConfig) => Promise<boolean>;
     onUpdateMusic: (next: MusicSnapshot) => void;
     onNotify: (msg: string) => void;
   }
@@ -19,8 +19,20 @@
   let adding = $state(false);
   let showAdvanced = $state(false);
 
+  const smtcCoverSrc = $derived.by(() => {
+    const raw = music?.smtc.coverUrl ?? '';
+    if (!raw) return '';
+    const sep = raw.includes('?') ? '&' : '?';
+    const key = encodeURIComponent(`${music?.smtc.title ?? ''}|${music?.smtc.artist ?? ''}`);
+    return `${raw}${sep}v=${key}`;
+  });
+
   async function save(): Promise<void> {
-    await onSave({ ...$state.snapshot(config), music: $state.snapshot(musicCfg) });
+    const snap = $state.snapshot(musicCfg);
+    snap.maxDurationSeconds = Math.max(0, Math.round(Number(snap.maxDurationSeconds) || 0));
+    snap.maxPerUser = Math.max(1, Math.round(Number(snap.maxPerUser) || 1));
+    musicCfg = snap;
+    await onSave({ ...$state.snapshot(config), music: snap });
   }
 
   async function addSong(e: Event): Promise<void> {
@@ -40,20 +52,36 @@
   }
 
   async function skip(): Promise<void> {
-    onUpdateMusic(await api.skipMusicTrack());
+    try {
+      onUpdateMusic(await api.skipMusicTrack());
+    } catch (err) {
+      onNotify(String(err));
+    }
   }
 
   async function togglePlay(): Promise<void> {
     if (!music) return;
-    onUpdateMusic(await api.setMusicPlaying(!music.requestPlaying));
+    try {
+      onUpdateMusic(await api.setMusicPlaying(!music.requestPlaying));
+    } catch (err) {
+      onNotify(String(err));
+    }
   }
 
   async function removeTrack(id: string): Promise<void> {
-    onUpdateMusic(await api.removeMusicTrack(id));
+    try {
+      onUpdateMusic(await api.removeMusicTrack(id));
+    } catch (err) {
+      onNotify(String(err));
+    }
   }
 
   async function clearAll(): Promise<void> {
-    onUpdateMusic(await api.clearMusicQueue());
+    try {
+      onUpdateMusic(await api.clearMusicQueue());
+    } catch (err) {
+      onNotify(String(err));
+    }
   }
 </script>
 
@@ -90,17 +118,14 @@
         </div>
 
         {#if music.requestPlaying}
-          <iframe
-            class="yt-embed"
-            title="Reproductor Song Request"
-            src={`https://www.youtube.com/embed/${music.currentRequest.videoId}?autoplay=1&enablejsapi=1`}
-            allow="autoplay; encrypted-media"
-          ></iframe>
+          <p class="muted" style="font-size: 0.8125rem;">
+            Reproduciendo en segundo plano (podés cambiar de pestaña sin cortar el tema).
+          </p>
         {/if}
       {:else if music?.smtc.active}
         <div class="np-box">
-          {#if music.smtc.hasCover && music.smtc.coverUrl}
-            <img class="cover" src={music.smtc.coverUrl} alt="" />
+          {#if music.smtc.hasCover && smtcCoverSrc}
+            <img class="cover" src={smtcCoverSrc} alt="" />
           {/if}
           <div class="np-meta">
             <strong>{music.smtc.title}</strong>
@@ -292,13 +317,6 @@
   .toggle-desc {
     padding-left: 50px;
     font-size: 0.8125rem;
-  }
-
-  .yt-embed {
-    width: 100%;
-    height: 200px;
-    border: 1px solid var(--border-subtle);
-    border-radius: var(--radius-sm);
   }
 
   .two-cols {

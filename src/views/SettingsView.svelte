@@ -4,22 +4,40 @@
   import NavIcon from '../components/NavIcon.svelte';
   import { api } from '../lib/api';
   import { t } from '../lib/i18n';
-  import type { AppConfig, KickStatusSnapshot, SessionKind } from '../lib/types';
+  import type {
+    AppConfig,
+    KickStatusSnapshot,
+    SessionKind,
+    UpdateAvailableEvent,
+    UpdateCheckResult
+  } from '../lib/types';
 
   interface Props {
     config: AppConfig;
     status: KickStatusSnapshot;
-    onSave: (next: AppConfig) => Promise<void>;
+    onSave: (next: AppConfig) => Promise<boolean>;
     onUpdateStatus: (next: KickStatusSnapshot) => void;
+    onUpdateAvailable: (ev: UpdateAvailableEvent) => void;
+    onConfigImported: (next: AppConfig) => void;
     onNotify: (msg: string) => void;
   }
 
-  let { config, status, onSave, onUpdateStatus, onNotify }: Props = $props();
+  let {
+    config,
+    status,
+    onSave,
+    onUpdateStatus,
+    onUpdateAvailable,
+    onConfigImported,
+    onNotify
+  }: Props = $props();
   let draft = $state<AppConfig>(untrack(() => $state.snapshot(config)));
   let importText = $state('');
   let showRestore = $state(false);
   let showAdvanced = $state(false);
   let checkingUpdate = $state(false);
+  let installingUpdate = $state(false);
+  let updateFound = $state<UpdateCheckResult | null>(null);
   let updateNote = $state('');
 
   async function checkUpdate(): Promise<void> {
@@ -28,11 +46,14 @@
     try {
       const res = await api.checkForUpdate();
       if (res.portable) {
+        updateFound = null;
         updateNote = `Versión portable v${res.currentVersion} (las actualizaciones automáticas aplican al instalador).`;
       } else if (res.available) {
+        updateFound = res;
         updateNote = `Nueva versión v${res.latestVersion} disponible.`;
-        await api.installUpdate();
+        onUpdateAvailable({ version: res.latestVersion, notes: res.notes });
       } else {
+        updateFound = null;
         updateNote = `Tenés la última versión (v${res.currentVersion}).`;
       }
     } catch (err) {
@@ -42,8 +63,34 @@
     }
   }
 
+  async function installFoundUpdate(): Promise<void> {
+    if (!updateFound?.available || installingUpdate) return;
+    installingUpdate = true;
+    try {
+      await api.installUpdate();
+    } catch (err) {
+      installingUpdate = false;
+      onNotify(String(err));
+    }
+  }
+
   async function saveSettings(): Promise<void> {
-    await onSave($state.snapshot(draft));
+    const port = Math.min(65530, Math.max(1024, Math.round(Number(draft.overlayPort) || 3877)));
+    const cluster = draft.pusherCluster.trim() || 'us2';
+    const portChanged = port !== config.overlayPort;
+    draft.overlayPort = port;
+    draft.pusherCluster = cluster;
+
+    const latest = $state.snapshot(config);
+    const ok = await onSave({
+      ...latest,
+      overlayPort: port,
+      pusherCluster: cluster,
+      writeLabelFiles: draft.writeLabelFiles
+    });
+    if (ok && portChanged) {
+      onNotify('Puerto de OBS actualizado — reiniciá KickFlip para aplicarlo');
+    }
   }
 
   async function openLogin(kind: SessionKind): Promise<void> {
@@ -69,28 +116,38 @@
   }
 
   async function logout(kind: SessionKind): Promise<void> {
-    await api.logoutKickSession(kind);
-    const next = $state.snapshot(status);
-    if (kind === 'streamer') next.streamerSession = { loggedIn: false, username: '' };
-    else next.botSession = { loggedIn: false, username: '' };
-    onUpdateStatus(next);
-    onNotify('Sesión cerrada');
+    try {
+      await api.logoutKickSession(kind);
+      const next = $state.snapshot(status);
+      if (kind === 'streamer') next.streamerSession = { loggedIn: false, username: '' };
+      else next.botSession = { loggedIn: false, username: '' };
+      onUpdateStatus(next);
+      onNotify('Sesión cerrada');
+    } catch (err) {
+      onNotify(String(err));
+    }
   }
 
   async function exportBackup(): Promise<void> {
-    const json = await api.exportConfigJson();
     try {
-      const path = await saveDialog({
-        defaultPath: 'kickflip-backup.json',
-        filters: [{ name: 'JSON', extensions: ['json'] }]
-      });
-      if (path) {
-        await navigator.clipboard.writeText(json);
-        onNotify('Respaldo copiado al portapapeles');
+      const json = await api.exportConfigJson();
+      try {
+        const path = await saveDialog({
+          defaultPath: 'kickflip-backup.json',
+          filters: [{ name: 'JSON', extensions: ['json'] }]
+        });
+        if (path) {
+          await api.writeBackupFile(path);
+          onNotify('Respaldo guardado en disco');
+          return;
+        }
+      } catch {
+        // Fallback al portapapeles si falla el selector de archivo
       }
-    } catch {
       await navigator.clipboard.writeText(json);
       onNotify('Respaldo copiado al portapapeles');
+    } catch (err) {
+      onNotify(String(err));
     }
   }
 
@@ -99,7 +156,7 @@
     try {
       const imported = await api.importConfigJson(importText);
       draft = imported;
-      await onSave(imported);
+      onConfigImported(imported);
       importText = '';
       showRestore = false;
       onNotify('Respaldo importado');
@@ -208,7 +265,14 @@
           <button
             type="button"
             class="btn btn-secondary"
-            onclick={() => api.clearTtsCache().then(() => onNotify('Caché de voces vaciada'))}
+            onclick={async () => {
+              try {
+                await api.clearTtsCache();
+                onNotify('Caché de voces vaciada');
+              } catch (err) {
+                onNotify(String(err));
+              }
+            }}
           >
             Limpiar caché de voces
           </button>
@@ -220,6 +284,16 @@
           >
             {checkingUpdate ? 'Buscando...' : 'Buscar actualizaciones'}
           </button>
+          {#if updateFound?.available}
+            <button
+              type="button"
+              class="btn btn-primary"
+              disabled={installingUpdate}
+              onclick={installFoundUpdate}
+            >
+              {installingUpdate ? 'Descargando...' : `Descargar v${updateFound.latestVersion}`}
+            </button>
+          {/if}
         </div>
         <p class="muted">
           {updateNote || 'Borra audios temporales guardados del TTS para liberar espacio en disco.'}

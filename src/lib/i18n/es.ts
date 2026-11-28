@@ -95,7 +95,8 @@ export const es = {
     chatName: 'Chat en pantalla',
     goalsName: 'Barra de metas',
     labelsName: 'Etiquetas dinámicas',
-    nowPlayingName: 'Canción actual'
+    nowPlayingName: 'Canción actual',
+    brbName: 'Pantalla de espera / BRB'
   },
   music: {
     title: 'Música y pedidos',

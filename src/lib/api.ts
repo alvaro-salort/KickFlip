@@ -74,6 +74,7 @@ export const api = {
     call<MusicSnapshot>('remove_music_track', { trackId }),
   clearMusicQueue: () => call<MusicSnapshot>('clear_music_queue'),
   exportConfigJson: () => call<string>('export_config_json'),
+  writeBackupFile: (path: string) => call<void>('write_backup_file', { path }),
   importConfigJson: (rawJson: string) =>
     call<AppConfig>('import_config_json', { rawJson }),
   checkForUpdate: () => call<UpdateCheckResult>('check_for_update'),
@@ -127,7 +128,7 @@ function createMockBoot(): AppBootPayload {
         durationMs: 5000,
         cooldownSeconds: 1,
         animation: 'popSticker',
-        accentColor: '#FFB800',
+        accentColor: '#53FC18',
         speakTts: true,
         order: 2
       }
@@ -151,7 +152,7 @@ function createMockBoot(): AppBootPayload {
       speed: 1.0,
       pitch: 0,
       volume: 0.9,
-      outputTarget: 'overlayAndApp'
+      outputTarget: 'overlayOnly'
     },
     chatbot: {
       enabled: true,
@@ -203,6 +204,22 @@ function createMockBoot(): AppBootPayload {
         followers: { title: 'Meta de Followers', current: 42, target: 100, accentColor: '#53FC18' },
         subs: { title: 'Meta de Subs', current: 8, target: 25, accentColor: '#00E5FF' },
         kicks: { title: 'Meta de Kicks', current: 1200, target: 5000, accentColor: '#FFB800' }
+      },
+      brb: {
+        showTitle: true,
+        title: 'YA EMPEZAMOS',
+        subtitle: 'Preparando el stream · En breve arrancamos',
+        accentColor: '#53FC18',
+        showSocials: false,
+        socials: [
+          { platform: 'kick', handle: '' },
+          { platform: 'instagram', handle: '' },
+          { platform: 'x', handle: '' },
+          { platform: 'youtube', handle: '' }
+        ],
+        countdownEnabled: false,
+        countdownMinutes: 5,
+        countdownEndsAt: 0
       }
     },
     music: {
@@ -335,6 +352,49 @@ function browserMock<T>(cmd: string, args?: Record<string, unknown>): T {
   }
   if (cmd === 'export_config_json') {
     return JSON.stringify(boot.config, null, 2) as T;
+  }
+  if (cmd === 'import_config_json' && typeof args?.rawJson === 'string') {
+    const parsed = JSON.parse(args.rawJson) as AppConfig;
+    mockConfigCache = parsed;
+    return parsed as T;
+  }
+  if (cmd === 'write_backup_file') {
+    return undefined as T;
+  }
+  if (cmd === 'connect_kick') {
+    const slug = String(args?.channelSlug ?? boot.config.channelSlug);
+    return { ...boot.status, state: 'connected', channelSlug: slug } as T;
+  }
+  if (cmd === 'disconnect_kick') {
+    return { ...boot.status, state: 'disconnected' } as T;
+  }
+  if (cmd === 'logout_kick_session') {
+    return undefined as T;
+  }
+  if (cmd === 'validate_fish_key') {
+    const key = String(args?.apiKey ?? '').trim();
+    return {
+      valid: key.length > 0,
+      message: key ? 'API Key válida (modo vista previa)' : 'Ingresá tu API Key de Fish Audio'
+    } as T;
+  }
+  if (cmd === 'set_tts_muted') {
+    return { muted: Boolean(args?.muted), queue: [] } as T;
+  }
+  if (cmd === 'clear_tts_queue') {
+    return { ...boot.ttsStatus, queue: [] } as T;
+  }
+  if (cmd === 'skip_tts_current' || cmd === 'clear_tts_cache') {
+    return undefined as T;
+  }
+  if (
+    cmd === 'add_music_request' ||
+    cmd === 'set_music_playing' ||
+    cmd === 'skip_music_track' ||
+    cmd === 'remove_music_track' ||
+    cmd === 'clear_music_queue'
+  ) {
+    return boot.music as T;
   }
   if (cmd === 'test_chatbot_command') {
     return `¡Qué onda SkaterTest! Bienvenido al stream de ${boot.config.channelSlug}.` as T;
