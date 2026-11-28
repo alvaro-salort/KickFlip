@@ -4,7 +4,9 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use tokio::sync::RwLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use tokio::sync::{Mutex, RwLock};
 
 pub const CONFIG_SCHEMA_VERSION: u32 = 1;
 pub const DEFAULT_OVERLAY_PORT: u16 = 3877;
@@ -139,7 +141,7 @@ impl Default for TtsConfig {
             speed: 1.0,
             pitch: 0,
             volume: 0.9,
-            output_target: TtsAudioOutput::OverlayAndApp,
+            output_target: TtsAudioOutput::OverlayOnly,
         }
     }
 }
@@ -307,6 +309,69 @@ impl Default for GoalConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+pub struct BrbSocialLink {
+    pub platform: String,
+    pub handle: String,
+}
+
+impl Default for BrbSocialLink {
+    fn default() -> Self {
+        Self {
+            platform: String::from("kick"),
+            handle: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct BrbOverlayConfig {
+    pub show_title: bool,
+    pub title: String,
+    pub subtitle: String,
+    pub accent_color: String,
+    pub show_socials: bool,
+    pub socials: Vec<BrbSocialLink>,
+    pub countdown_enabled: bool,
+    pub countdown_minutes: u16,
+    pub countdown_ends_at: u64,
+}
+
+impl Default for BrbOverlayConfig {
+    fn default() -> Self {
+        Self {
+            show_title: true,
+            title: String::from("YA EMPEZAMOS"),
+            subtitle: String::from("Preparando el stream · En breve arrancamos"),
+            accent_color: String::from("#53FC18"),
+            show_socials: false,
+            socials: vec![
+                BrbSocialLink {
+                    platform: String::from("kick"),
+                    handle: String::new(),
+                },
+                BrbSocialLink {
+                    platform: String::from("instagram"),
+                    handle: String::new(),
+                },
+                BrbSocialLink {
+                    platform: String::from("x"),
+                    handle: String::new(),
+                },
+                BrbSocialLink {
+                    platform: String::from("youtube"),
+                    handle: String::new(),
+                },
+            ],
+            countdown_enabled: false,
+            countdown_minutes: 5,
+            countdown_ends_at: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct OverlaysConfig {
     pub chat_theme: String,
     pub chat_font_size: u8,
@@ -314,6 +379,7 @@ pub struct OverlaysConfig {
     pub chat_fade_seconds: u64,
     pub alerts_paused: bool,
     pub goals: HashMap<String, GoalConfig>,
+    pub brb: BrbOverlayConfig,
 }
 
 impl Default for OverlaysConfig {
@@ -353,6 +419,7 @@ impl Default for OverlaysConfig {
             chat_fade_seconds: 0,
             alerts_paused: false,
             goals,
+            brb: BrbOverlayConfig::default(),
         }
     }
 }
@@ -490,7 +557,7 @@ fn default_alert_rules() -> Vec<AlertRule> {
             subtitle_template: String::from("{message}"),
             sound_id: String::from("builtin:chime"),
             animation: AlertAnimation::PopSticker,
-            accent_color: String::from("#FFB800"),
+            accent_color: String::from("#53FC18"),
             speak_tts: true,
             order: 4,
             ..Default::default()
@@ -595,14 +662,25 @@ impl AppPaths {
 
 pub struct ConfigStore {
     paths: AppPaths,
-    inner: RwLock<AppConfig>,
+    inner: RwLock<Arc<AppConfig>>,
+    write_lock: Mutex<()>,
+    dirty: AtomicBool,
 }
 
 impl ConfigStore {
     pub fn load(paths: AppPaths) -> AppResult<Self> {
         let mut config = if paths.config_file.exists() {
             let raw = std::fs::read_to_string(&paths.config_file)?;
-            serde_json::from_str::<AppConfig>(&raw)?
+            match serde_json::from_str::<AppConfig>(&raw) {
+                Ok(parsed) => parsed,
+                Err(err) => {
+                    tracing::error!(error = %err, "config.json corrupto; creando respaldo y usando defaults");
+                    let ts = chrono::Utc::now().timestamp();
+                    let backup = paths.config_file.with_extension(format!("corrupt.{ts}.bak"));
+                    let _ = std::fs::rename(&paths.config_file, backup);
+                    AppConfig::default()
+                }
+            }
         } else {
             AppConfig::default()
         };
@@ -612,7 +690,9 @@ impl ConfigStore {
 
         Ok(Self {
             paths,
-            inner: RwLock::new(config),
+            inner: RwLock::new(Arc::new(config)),
+            write_lock: Mutex::new(()),
+            dirty: AtomicBool::new(false),
         })
     }
 
@@ -620,20 +700,31 @@ impl ConfigStore {
         &self.paths
     }
 
-    pub async fn snapshot(&self) -> AppConfig {
-        self.inner.read().await.clone()
+    pub async fn snapshot_arc(&self) -> Arc<AppConfig> {
+        Arc::clone(&*self.inner.read().await)
     }
 
-    pub async fn replace(&self, mut next: AppConfig) -> AppResult<AppConfig> {
-        normalize_config(&mut next);
-        let serialized = serde_json::to_string_pretty(&next)?;
+    pub async fn snapshot(&self) -> AppConfig {
+        (*self.inner.read().await).as_ref().clone()
+    }
+
+    async fn persist_locked(&self, next: &AppConfig) -> AppResult<()> {
+        let serialized = serde_json::to_string_pretty(next)?;
         let path = self.paths.config_file.clone();
         tokio::task::spawn_blocking(move || write_bytes_atomic(&path, serialized.as_bytes()))
             .await
             .map_err(|err| AppError::Config(format!("failed to persist config: {err}")))??;
+        self.dirty.store(false, Ordering::Release);
+        Ok(())
+    }
+
+    pub async fn replace(&self, mut next: AppConfig) -> AppResult<AppConfig> {
+        let _write_guard = self.write_lock.lock().await;
+        normalize_config(&mut next);
+        self.persist_locked(&next).await?;
 
         let mut guard = self.inner.write().await;
-        *guard = next.clone();
+        *guard = Arc::new(next.clone());
         Ok(next)
     }
 
@@ -641,9 +732,41 @@ impl ConfigStore {
     where
         F: FnOnce(&mut AppConfig),
     {
-        let mut draft = self.snapshot().await;
+        let _write_guard = self.write_lock.lock().await;
+        let mut draft = (*self.inner.read().await).as_ref().clone();
         mutate(&mut draft);
-        self.replace(draft).await
+        normalize_config(&mut draft);
+        self.persist_locked(&draft).await?;
+
+        let mut guard = self.inner.write().await;
+        *guard = Arc::new(draft.clone());
+        Ok(draft)
+    }
+
+    pub async fn update_in_memory<F>(&self, mutate: F) -> Arc<AppConfig>
+    where
+        F: FnOnce(&mut AppConfig),
+    {
+        let _write_guard = self.write_lock.lock().await;
+        let mut draft = (*self.inner.read().await).as_ref().clone();
+        mutate(&mut draft);
+        normalize_config(&mut draft);
+        let arc = Arc::new(draft);
+        *self.inner.write().await = Arc::clone(&arc);
+        self.dirty.store(true, Ordering::Release);
+        arc
+    }
+
+    pub async fn flush_if_dirty(&self) -> AppResult<()> {
+        if !self.dirty.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let _write_guard = self.write_lock.lock().await;
+        if !self.dirty.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let current = (*self.inner.read().await).as_ref().clone();
+        self.persist_locked(&current).await
     }
 }
 
@@ -722,11 +845,20 @@ pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> AppResult<()> {
     }
     let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4().simple()));
     std::fs::write(&tmp, bytes)?;
-    if let Err(err) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(AppError::Io(err));
+    let mut last_err = None;
+    for attempt in 0..3 {
+        match std::fs::rename(&tmp, path) {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                last_err = Some(err);
+                if attempt < 2 {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            }
+        }
     }
-    Ok(())
+    let _ = std::fs::remove_file(&tmp);
+    Err(AppError::Io(last_err.expect("rename error")))
 }
 
 #[cfg(test)]

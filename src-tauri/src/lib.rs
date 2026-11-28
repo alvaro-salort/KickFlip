@@ -22,9 +22,9 @@ use music::smtc::read_current_smtc;
 use music::{MusicPlayer, MusicSnapshot};
 use overlay_server::OverlayServer;
 use serde::Serialize;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::{mpsc, Mutex};
 use tts::fish_audio::{KeyValidationResult, VoiceInfo};
@@ -54,6 +54,7 @@ pub struct AppRuntime {
     pub chatbot: Arc<Mutex<Chatbot>>,
     pub automod: Arc<Mutex<AutoMod>>,
     pub music: Arc<Mutex<MusicPlayer>>,
+    pub yt_resolver: music::youtube::YoutubeResolver,
     pub labels: Arc<Mutex<LabelSnapshot>>,
     pub recent_events: Arc<Mutex<VecDeque<KickEvent>>>,
     pub event_tx: mpsc::Sender<KickEvent>,
@@ -77,6 +78,20 @@ pub fn run() {
                 .map_err(|err| Box::new(err) as Box<dyn std::error::Error>)?;
             app.manage(Arc::new(runtime));
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if let tauri::WindowEvent::CloseRequested { .. } = event {
+                    let app = window.app_handle().clone();
+                    tauri::async_runtime::block_on(async move {
+                        let rt = app.state::<Arc<AppRuntime>>();
+                        let _ = rt.config_store.flush_if_dirty().await;
+                        rt.kick.disconnect().await;
+                        rt.kick.close_session_windows(&app).await;
+                        rt.overlay.lock().await.shutdown();
+                    });
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             get_boot_state,
@@ -106,6 +121,7 @@ pub fn run() {
             remove_music_track,
             clear_music_queue,
             export_config_json,
+            write_backup_file,
             import_config_json,
             kick_bridge_callback,
             check_for_update,
@@ -157,6 +173,7 @@ async fn init_runtime(app: &AppHandle) -> AppResult<AppRuntime> {
         chatbot: Arc::new(Mutex::new(Chatbot::new())),
         automod: Arc::new(Mutex::new(AutoMod::new())),
         music: Arc::new(Mutex::new(MusicPlayer::new())),
+        yt_resolver: music::youtube::YoutubeResolver::new(),
         labels: Arc::new(Mutex::new(LabelSnapshot::default())),
         recent_events: Arc::new(Mutex::new(VecDeque::new())),
         event_tx,
@@ -230,6 +247,7 @@ fn spawn_event_pipeline(
     let chatbot = Arc::clone(&rt.chatbot);
     let automod = Arc::clone(&rt.automod);
     let music = Arc::clone(&rt.music);
+    let yt_resolver = rt.yt_resolver.clone();
     let labels = Arc::clone(&rt.labels);
     let recent = Arc::clone(&rt.recent_events);
 
@@ -245,6 +263,7 @@ fn spawn_event_pipeline(
                 &chatbot,
                 &automod,
                 &music,
+                &yt_resolver,
                 &labels,
                 &recent,
                 event,
@@ -265,65 +284,84 @@ async fn process_single_event(
     chatbot: &Arc<Mutex<Chatbot>>,
     automod: &Arc<Mutex<AutoMod>>,
     music: &Arc<Mutex<MusicPlayer>>,
+    yt_resolver: &music::youtube::YoutubeResolver,
     labels: &Arc<Mutex<LabelSnapshot>>,
     recent: &Arc<Mutex<VecDeque<KickEvent>>>,
     event: KickEvent,
 ) {
-    // Store recent events and emit to frontend UI
-    {
+    // Store recent events (unless it's a deletion tombstone) and emit to frontend UI
+    if event.kind != EventKind::MessageDeleted {
         let mut guard = recent.lock().await;
+        if guard.iter().any(|existing| existing.id == event.id) {
+            return;
+        }
         while guard.len() >= MAX_EVENT_FEED {
             guard.pop_back();
         }
         guard.push_front(event.clone());
+    } else if !event.target_id.is_empty() {
+        recent.lock().await.retain(|e| e.id != event.target_id);
     }
     let _ = app.emit("kickflip:event", &event);
 
-    let cfg = config_store.snapshot().await;
+    let cfg = config_store.snapshot_arc().await;
     let (overlay_port, overlay_token) = {
         let ov = overlay.lock().await;
-        (ov.port(), ov.token().to_string())
+        (ov.port(), ov.token().await)
     };
 
     // Broadcast chat messages to /chat overlay unless blocked by automod
     if event.kind == EventKind::Chat {
-        let mod_decision = {
-            let mut am = automod.lock().await;
-            am.evaluate(&cfg.automod, &event)
-        };
-        if let Some(decision) = mod_decision {
-            let logs = automod.lock().await.logs();
-            let _ = app.emit("kickflip:automod", &logs);
-            let kick_clone = Arc::clone(kick);
-            let app_clone = app.clone();
-            let msg_id = event.id.clone();
-            let username = event.user.username.clone();
-            tokio::spawn(async move {
-                match decision.action {
-                    config::ModActionKind::Delete => {
-                        let _ = kick_clone.delete_message(&app_clone, &msg_id).await;
+        let is_own = !event.test && kick.is_own_recent_message(&event.user.username, &event.message).await;
+        if !is_own {
+            let mod_decision = {
+                let mut am = automod.lock().await;
+                am.evaluate(&cfg.automod, &event)
+            };
+            if let Some(decision) = mod_decision {
+                let logs = automod.lock().await.logs();
+                let _ = app.emit("kickflip:automod", &logs);
+                let kick_clone = Arc::clone(kick);
+                let app_clone = app.clone();
+                let msg_id = event.id.clone();
+                let username = event.user.username.clone();
+                tokio::spawn(async move {
+                    match decision.action {
+                        config::ModActionKind::Delete => {
+                            let _ = kick_clone.delete_message(&app_clone, &msg_id).await;
+                        }
+                        config::ModActionKind::Timeout => {
+                            let mins = (decision.timeout_seconds / 60).max(1);
+                            let _ = kick_clone.ban_or_timeout(&app_clone, &username, Some(mins), false).await;
+                        }
+                        config::ModActionKind::Ban => {
+                            let _ = kick_clone.ban_or_timeout(&app_clone, &username, None, true).await;
+                        }
                     }
-                    config::ModActionKind::Timeout => {
-                        let mins = (decision.timeout_seconds / 60).max(1);
-                        let _ = kick_clone.ban_or_timeout(&app_clone, &username, Some(mins), false).await;
-                    }
-                    config::ModActionKind::Ban => {
-                        let _ = kick_clone.ban_or_timeout(&app_clone, &username, None, true).await;
-                    }
-                }
-            });
-            return;
+                });
+                return;
+            }
         }
 
-        overlay.lock().await.broadcast_json(&serde_json::json!({
-            "type": "chat",
-            "event": &event,
-        }));
+        overlay.lock().await.broadcast_to(
+            "chat",
+            &serde_json::json!({
+                "type": "chat",
+                "event": &event,
+            }),
+        );
+
+        if is_own {
+            return;
+        }
     } else if event.kind == EventKind::MessageDeleted {
-        overlay.lock().await.broadcast_json(&serde_json::json!({
-            "type": "deleteMessage",
-            "id": &event.target_id,
-        }));
+        overlay.lock().await.broadcast_to(
+            "chat",
+            &serde_json::json!({
+                "type": "deleteMessage",
+                "id": &event.target_id,
+            }),
+        );
     }
 
     // Update labels & goals on stream events
@@ -355,8 +393,35 @@ async fn process_single_event(
         let m = music.lock().await;
         m.extract_song_request_query(&event, &cfg.music).map(str::to_string)
     } {
-        handle_song_request(app, kick, overlay, music, &cfg, &event.user.display_name, &query).await;
-    } else if event.kind == EventKind::Chat && event.message.trim().eq_ignore_ascii_case("!skip") {
+        let app_c = app.clone();
+        let kick_c = Arc::clone(kick);
+        let overlay_c = Arc::clone(overlay);
+        let music_c = Arc::clone(music);
+        let labels_c = Arc::clone(labels);
+        let cfg_store_c = Arc::clone(config_store);
+        let yt_c = yt_resolver.clone();
+        let cfg_c = Arc::clone(&cfg);
+        let requester = event.user.display_name.clone();
+        tokio::spawn(async move {
+            handle_song_request(
+                &app_c,
+                &kick_c,
+                &overlay_c,
+                &music_c,
+                &yt_c,
+                &labels_c,
+                &cfg_store_c,
+                &cfg_c,
+                &requester,
+                &query,
+            )
+            .await;
+        });
+    } else if cfg.music.requests_enabled
+        && event.kind == EventKind::Chat
+        && event.message.trim().eq_ignore_ascii_case("!skip")
+        && event.user.has_at_least(cfg.music.min_role)
+    {
         let msg = {
             let mut m = music.lock().await;
             m.vote_skip(
@@ -366,13 +431,25 @@ async fn process_single_event(
             )
         };
         if let Some(reply) = msg {
-            sync_music_state(app, overlay, music, &cfg).await;
-            let _ = kick.send_chat_message(app, &reply).await;
+            sync_music_state(app, overlay, music, labels, config_store, &cfg).await;
+            let kick_c = Arc::clone(kick);
+            let app_c = app.clone();
+            tokio::spawn(async move {
+                let _ = kick_c.send_chat_message(&app_c, &reply).await;
+            });
         }
     }
 
     // Chatbot commands & line tracking
     if event.kind == EventKind::Chat {
+        let mut bot = chatbot.lock().await;
+        bot.record_chat_line(&cfg.chatbot);
+        let trimmed = event.message.trim();
+        if !cfg.chatbot.enabled || !trimmed.starts_with('!') {
+            return;
+        }
+        drop(bot);
+
         let status = kick.status().await;
         let (now_playing, queue_summary) = {
             let m = music.lock().await;
@@ -381,29 +458,42 @@ async fn process_single_event(
         let ctx = ChatbotContext::from_status(&status, &now_playing, &queue_summary);
 
         let mut cb_cfg = cfg.chatbot.clone();
-        let action = {
-            let mut bot = chatbot.lock().await;
-            bot.record_chat_line(&cb_cfg);
-            bot.handle_message(&mut cb_cfg, &event, &ctx)
-        };
+        let action = chatbot.lock().await.handle_message(&mut cb_cfg, &event, &ctx);
 
         if let Some(act) = action {
-            let _ = config_store
-                .update(|draft| {
-                    draft.chatbot.commands = cb_cfg.commands;
-                })
-                .await;
             match act {
                 CommandAction::Reply(text) => {
+                    let counts: HashMap<String, u64> =
+                        cb_cfg.commands.iter().map(|c| (c.id.clone(), c.counter)).collect();
+                    config_store
+                        .update_in_memory(|draft| {
+                            for cmd in &mut draft.chatbot.commands {
+                                if let Some(val) = counts.get(&cmd.id) {
+                                    cmd.counter = cmd.counter.max(*val);
+                                }
+                            }
+                        })
+                        .await;
                     if !event.test {
-                        let _ = kick.send_chat_message(app, &text).await;
+                        let kick_c = Arc::clone(kick);
+                        let app_c = app.clone();
+                        tokio::spawn(async move {
+                            let _ = kick_c.send_chat_message(&app_c, &text).await;
+                        });
                     }
                 }
                 CommandAction::PermitUser { username, seconds } => {
                     automod.lock().await.permit_user(&username, seconds);
-                    let _ = kick
-                        .send_chat_message(app, &format!("@{username} tiene permiso para enlaces por {seconds}s."))
-                        .await;
+                    let kick_c = Arc::clone(kick);
+                    let app_c = app.clone();
+                    tokio::spawn(async move {
+                        let _ = kick_c
+                            .send_chat_message(
+                                &app_c,
+                                &format!("@{username} tiene permiso para enlaces por {seconds}s."),
+                            )
+                            .await;
+                    });
                 }
             }
         }
@@ -417,14 +507,19 @@ async fn emit_alert(
     cfg: &AppConfig,
     alert: TriggeredAlert,
 ) {
-    if let Some(tts_text) = &alert.tts_text {
-        let _ = tts.enqueue_raw(&alert.username, tts_text, &cfg.tts).await;
+    if cfg.tts.enabled {
+        if let Some(tts_text) = &alert.tts_text {
+            let _ = tts.enqueue_raw(&alert.username, tts_text, &cfg.tts).await;
+        }
     }
     let _ = app.emit("kickflip:alert", &alert);
-    overlay.lock().await.broadcast_json(&serde_json::json!({
-        "type": "alert",
-        "alert": &alert,
-    }));
+    overlay.lock().await.broadcast_to(
+        "alerts",
+        &serde_json::json!({
+            "type": "alert",
+            "alert": &alert,
+        }),
+    );
 }
 
 async fn update_labels_and_goals(
@@ -488,8 +583,8 @@ async fn update_labels_and_goals(
         0
     };
 
-    if let Ok(updated) = config_store
-        .update(|cfg| {
+    let updated = config_store
+        .update_in_memory(|cfg| {
             if event.kind == EventKind::Follow {
                 if let Some(goal) = cfg.overlays.goals.get_mut("followers") {
                     goal.current = if event.amount > 0 { event.amount } else { goal.current + 1 };
@@ -506,18 +601,17 @@ async fn update_labels_and_goals(
                 }
             }
         })
-        .await
-    {
-        overlay.lock().await.sync_config(updated.overlays).await;
-    }
+        .await;
+    overlay.lock().await.sync_config(updated.overlays.clone()).await;
 
     overlay.lock().await.sync_labels(snap.clone()).await;
-    if config_store.snapshot().await.write_label_files {
+    if updated.write_label_files {
         write_label_txt_files(config_store.paths(), &snap).await;
     }
 }
 
 async fn write_label_txt_files(paths: &AppPaths, snap: &LabelSnapshot) {
+    static LAST_WRITTEN: OnceLock<std::sync::Mutex<HashMap<&'static str, String>>> = OnceLock::new();
     let dir = paths.labels_dir.clone();
     let entries = [
         ("latest_follower.txt", snap.latest_follower.clone()),
@@ -536,8 +630,15 @@ async fn write_label_txt_files(paths: &AppPaths, snap: &LabelSnapshot) {
         ("now_playing.txt", snap.now_playing.clone()),
     ];
     let _ = tokio::task::spawn_blocking(move || {
+        let cache = LAST_WRITTEN.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+        let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
         for (name, content) in entries {
-            let _ = write_bytes_atomic(&dir.join(name), content.as_bytes());
+            if guard.get(name).is_some_and(|prev| prev == &content) {
+                continue;
+            }
+            if write_bytes_atomic(&dir.join(name), content.as_bytes()).is_ok() {
+                guard.insert(name, content);
+            }
         }
     })
     .await;
@@ -549,53 +650,62 @@ fn spawn_tts_worker(app: AppHandle, rt: &AppRuntime) {
     let overlay = Arc::clone(&rt.overlay);
 
     tokio::spawn(async move {
-        let mut interval = tokio::time::interval(std::time::Duration::from_millis(350));
         loop {
-            interval.tick().await;
-            let Some(item) = tts.pop_next_fresh().await else {
-                continue;
-            };
-            let cfg = config_store.snapshot().await.tts;
-            if *tts.status().await.muted.then_some(true).as_ref().unwrap_or(&false) {
-                continue;
-            }
-            let synth = tts.synthesize_item(&item, &cfg).await;
-            let payload = match synth {
-                Ok(bytes) => {
-                    let audio_url = overlay.lock().await.store_tts_audio(item.id.clone(), bytes).await;
-                    TtsPlayPayload {
-                        id: item.id.clone(),
-                        text: item.text.clone(),
-                        username: item.username.clone(),
-                        audio_url,
-                        use_web_speech: false,
-                        volume: cfg.volume,
-                        speed: cfg.speed,
-                        target: cfg.output_target,
-                    }
+            tts.wait_for_item().await;
+            loop {
+                if tts.is_muted().await {
+                    break;
                 }
-                Err(err) => {
-                    tracing::warn!(error = %err, "tts falling back to webspeech");
-                    TtsPlayPayload {
-                        id: item.id.clone(),
-                        text: item.text.clone(),
-                        username: item.username.clone(),
-                        audio_url: String::new(),
-                        use_web_speech: true,
-                        volume: cfg.volume,
-                        speed: cfg.speed,
-                        target: cfg.output_target,
-                    }
+                let Some(item) = tts.pop_next_fresh().await else {
+                    break;
+                };
+                let cfg = config_store.snapshot_arc().await.tts.clone();
+                if !cfg.enabled || tts.is_muted().await {
+                    break;
                 }
-            };
+                let synth = tts.synthesize_item(&item, &cfg).await;
+                let payload = match synth {
+                    Ok(bytes) => {
+                        let audio_url = overlay.lock().await.store_tts_audio(item.id.clone(), bytes).await;
+                        TtsPlayPayload {
+                            id: item.id.clone(),
+                            text: item.text.clone(),
+                            username: item.username.clone(),
+                            audio_url,
+                            use_web_speech: false,
+                            volume: cfg.volume,
+                            speed: cfg.speed,
+                            target: cfg.output_target,
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!(error = %err, "tts falling back to webspeech");
+                        TtsPlayPayload {
+                            id: item.id.clone(),
+                            text: item.text.clone(),
+                            username: item.username.clone(),
+                            audio_url: String::new(),
+                            use_web_speech: true,
+                            volume: cfg.volume,
+                            speed: cfg.speed,
+                            target: cfg.output_target,
+                        }
+                    }
+                };
 
-            let _ = app.emit("kickflip:tts-play", &payload);
-            let _ = app.emit("kickflip:tts-status", &tts.status().await);
-            if !matches!(cfg.output_target, config::TtsAudioOutput::AppOnly) {
-                overlay.lock().await.broadcast_json(&serde_json::json!({
-                    "type": "tts",
-                    "tts": &payload,
-                }));
+                if !matches!(cfg.output_target, config::TtsAudioOutput::OverlayOnly) {
+                    let _ = app.emit("kickflip:tts-play", &payload);
+                }
+                let _ = app.emit("kickflip:tts-status", &tts.status().await);
+                if !matches!(cfg.output_target, config::TtsAudioOutput::AppOnly) {
+                    overlay.lock().await.broadcast_to(
+                        "alerts",
+                        &serde_json::json!({
+                            "type": "tts",
+                            "tts": &payload,
+                        }),
+                    );
+                }
             }
         }
     });
@@ -610,27 +720,30 @@ fn spawn_timer_and_smtc_loops(app: AppHandle, rt: &AppRuntime) {
     let labels = Arc::clone(&rt.labels);
 
     tokio::spawn(async move {
-        let mut smtc_tick = tokio::time::interval(std::time::Duration::from_secs(2));
+        let mut smtc_tick = tokio::time::interval(std::time::Duration::from_secs(3));
         let mut timer_tick = tokio::time::interval(std::time::Duration::from_secs(15));
+        let mut flush_tick = tokio::time::interval(std::time::Duration::from_secs(20));
         loop {
             tokio::select! {
                 _ = smtc_tick.tick() => {
-                    let cfg = config_store.snapshot().await;
+                    let cfg = config_store.snapshot_arc().await;
                     if !cfg.music.smtc_enabled {
                         continue;
                     }
                     let filter = cfg.music.smtc_source_filter.clone();
-                    if let Ok(track) = tokio::task::spawn_blocking(move || read_current_smtc(&filter)).await {
+                    let last_key = music.lock().await.smtc_track_key();
+                    if let Ok(track) = tokio::task::spawn_blocking(move || read_current_smtc(&filter, last_key.as_deref())).await {
                         let changed = music.lock().await.update_smtc(track);
                         if changed {
-                            sync_music_state(&app, &overlay, &music, &cfg).await;
-                            let np_text = music.lock().await.now_playing_text(&cfg.music);
-                            labels.lock().await.now_playing = np_text;
+                            sync_music_state(&app, &overlay, &music, &labels, &config_store, &cfg).await;
                         }
                     }
                 }
                 _ = timer_tick.tick() => {
-                    let cfg = config_store.snapshot().await;
+                    let cfg = config_store.snapshot_arc().await;
+                    if !cfg.chatbot.enabled || !cfg.chatbot.timers.iter().any(|t| t.enabled) {
+                        continue;
+                    }
                     let status = kick.status().await;
                     if !matches!(status.state, events::ConnectionState::Connected) {
                         continue;
@@ -642,7 +755,16 @@ fn spawn_timer_and_smtc_loops(app: AppHandle, rt: &AppRuntime) {
                     let ctx = ChatbotContext::from_status(&status, &np, &q_sum);
                     let due = chatbot.lock().await.poll_due_timers(&cfg.chatbot, &ctx);
                     for msg in due {
-                        let _ = kick.send_chat_message(&app, &msg).await;
+                        let kick_c = Arc::clone(&kick);
+                        let app_c = app.clone();
+                        tokio::spawn(async move {
+                            let _ = kick_c.send_chat_message(&app_c, &msg).await;
+                        });
+                    }
+                }
+                _ = flush_tick.tick() => {
+                    if let Err(err) = config_store.flush_if_dirty().await {
+                        tracing::warn!(error = %err, "failed to flush config");
                     }
                 }
             }
@@ -650,19 +772,20 @@ fn spawn_timer_and_smtc_loops(app: AppHandle, rt: &AppRuntime) {
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_song_request(
     app: &AppHandle,
     kick: &Arc<KickClient>,
     overlay: &Arc<Mutex<OverlayServer>>,
     music: &Arc<Mutex<MusicPlayer>>,
+    yt_resolver: &music::youtube::YoutubeResolver,
+    labels: &Arc<Mutex<LabelSnapshot>>,
+    config_store: &Arc<ConfigStore>,
     cfg: &AppConfig,
     requester: &str,
     query: &str,
 ) {
-    let resolved = {
-        let m = music.lock().await;
-        m.resolve_track(query).await
-    };
+    let resolved = yt_resolver.resolve(query).await.map_err(|e| e.to_string());
     let result = match resolved {
         Ok(info) => {
             let mut m = music.lock().await;
@@ -672,7 +795,7 @@ async fn handle_song_request(
     };
     match result {
         Ok(track) => {
-            sync_music_state(app, overlay, music, cfg).await;
+            sync_music_state(app, overlay, music, labels, config_store, cfg).await;
             let _ = kick
                 .send_chat_message(app, &format!("Agregada a la cola: {} (por @{requester})", track.title))
                 .await;
@@ -687,21 +810,36 @@ async fn sync_music_state(
     app: &AppHandle,
     overlay: &Arc<Mutex<OverlayServer>>,
     music: &Arc<Mutex<MusicPlayer>>,
+    labels: &Arc<Mutex<LabelSnapshot>>,
+    config_store: &Arc<ConfigStore>,
     cfg: &AppConfig,
 ) {
-    let (snap, cover) = {
+    let (port, token) = {
         let ov = overlay.lock().await;
-        let port = ov.port();
-        let token = ov.token().to_string();
-        drop(ov);
+        (ov.port(), ov.token().await)
+    };
+    let (snap, cover, np_text) = {
         let m = music.lock().await;
-        (m.snapshot(&cfg.music, port, &token), m.current_cover())
+        (
+            m.snapshot(&cfg.music, port, &token),
+            m.current_cover(),
+            m.now_playing_text(&cfg.music),
+        )
     };
     overlay
         .lock()
         .await
         .sync_now_playing(snap.active_overlay.clone(), cover)
         .await;
+    let label_snap = {
+        let mut l = labels.lock().await;
+        l.now_playing = np_text;
+        l.clone()
+    };
+    overlay.lock().await.sync_labels(label_snap.clone()).await;
+    if cfg.write_label_files {
+        write_label_txt_files(config_store.paths(), &label_snap).await;
+    }
     let _ = app.emit("kickflip:music", &snap);
 }
 
@@ -713,7 +851,7 @@ async fn get_boot_state(state: State<'_, Arc<AppRuntime>>) -> Result<AppBootPayl
     let status = state.kick.status().await;
     let (port, token) = {
         let ov = state.overlay.lock().await;
-        (ov.port(), ov.token().to_string())
+        (ov.port(), ov.token().await)
     };
     let recent_events = state.recent_events.lock().await.iter().cloned().collect();
     let tts_status = state.tts.status().await;
@@ -735,16 +873,17 @@ async fn get_boot_state(state: State<'_, Arc<AppRuntime>>) -> Result<AppBootPayl
 
 #[tauri::command]
 async fn save_config(
+    app: AppHandle,
     next: AppConfig,
     state: State<'_, Arc<AppRuntime>>,
 ) -> Result<AppConfig, String> {
     let saved = state.config_store.replace(next).await.map_err(String::from)?;
-    state
-        .overlay
-        .lock()
-        .await
-        .sync_config(saved.overlays.clone())
-        .await;
+    {
+        let ov = state.overlay.lock().await;
+        ov.sync_token(saved.overlay_token.clone()).await;
+        ov.sync_config(saved.overlays.clone()).await;
+    }
+    let _ = app.emit("kickflip:config", &saved);
     Ok(saved)
 }
 
@@ -761,8 +900,47 @@ async fn connect_kick(
         .map_err(String::from)?;
 
     let app_for_cb = app.clone();
+    let labels_for_cb = Arc::clone(&state.labels);
+    let overlay_for_cb = Arc::clone(&state.overlay);
+    let cfg_store_for_cb = Arc::clone(&state.config_store);
     let on_status = Arc::new(move |snap: KickStatusSnapshot| {
         let _ = app_for_cb.emit("kickflip:status", &snap);
+        let labels_c = Arc::clone(&labels_for_cb);
+        let overlay_c = Arc::clone(&overlay_for_cb);
+        let cfg_store_c = Arc::clone(&cfg_store_for_cb);
+        tokio::spawn(async move {
+            let uptime_text = if snap.is_live {
+                snap.started_at
+                    .map(|st| {
+                        let secs = (chrono::Utc::now() - st).num_seconds().max(0);
+                        let h = secs / 3600;
+                        let m = (secs % 3600) / 60;
+                        format!("{h}h {m:02}m")
+                    })
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            };
+            let label_snap = {
+                let mut l = labels_c.lock().await;
+                if l.viewers == snap.viewers
+                    && l.followers == snap.followers
+                    && l.uptime_text == uptime_text
+                {
+                    return;
+                }
+                l.viewers = snap.viewers;
+                if snap.followers > 0 {
+                    l.followers = snap.followers;
+                }
+                l.uptime_text = uptime_text;
+                l.clone()
+            };
+            overlay_c.lock().await.sync_labels(label_snap.clone()).await;
+            if cfg_store_c.snapshot_arc().await.write_label_files {
+                write_label_txt_files(cfg_store_c.paths(), &label_snap).await;
+            }
+        });
     });
 
     state
@@ -928,10 +1106,14 @@ async fn upload_local_asset(
     source_path: String,
     state: State<'_, Arc<AppRuntime>>,
 ) -> Result<String, String> {
+    const MAX_UPLOAD_BYTES: u64 = 100 * 1024 * 1024;
     let src = PathBuf::from(&source_path);
-    let bytes = tokio::fs::read(&src)
+    let meta = tokio::fs::metadata(&src)
         .await
         .map_err(|err| format!("no se pudo leer el archivo: {err}"))?;
+    if meta.len() > MAX_UPLOAD_BYTES {
+        return Err(String::from("el archivo supera el límite de 100 MB"));
+    }
     let clean_name = sanitize_asset_filename(&source_path);
     let unique_name = format!("{}_{}", &uuid::Uuid::new_v4().simple().to_string()[..6], clean_name);
     let dest_dir = if kind == "sound" {
@@ -939,8 +1121,11 @@ async fn upload_local_asset(
     } else {
         &state.config_store.paths().media_dir
     };
+    tokio::fs::create_dir_all(dest_dir)
+        .await
+        .map_err(|err| format!("no se pudo preparar carpeta destino: {err}"))?;
     let dest = dest_dir.join(&unique_name);
-    tokio::fs::write(&dest, bytes)
+    tokio::fs::copy(&src, &dest)
         .await
         .map_err(|err| format!("no se pudo copiar el archivo: {err}"))?;
     Ok(unique_name)
@@ -991,6 +1176,14 @@ async fn set_tts_muted(
 ) -> Result<TtsStatus, String> {
     let st = state.tts.set_muted(muted).await;
     let _ = app.emit("kickflip:tts-status", &st);
+    if muted {
+        let _ = app.emit("kickflip:tts-skip", true);
+        state
+            .overlay
+            .lock()
+            .await
+            .broadcast_to("alerts", &serde_json::json!({ "type": "ttsSkip" }));
+    }
     Ok(st)
 }
 
@@ -1010,9 +1203,12 @@ async fn skip_tts_current(
     state: State<'_, Arc<AppRuntime>>,
 ) -> Result<(), String> {
     let _ = app.emit("kickflip:tts-skip", true);
-    state.overlay.lock().await.broadcast_json(&serde_json::json!({
-        "type": "ttsSkip"
-    }));
+    state.overlay.lock().await.broadcast_to(
+        "alerts",
+        &serde_json::json!({
+            "type": "ttsSkip"
+        }),
+    );
     Ok(())
 }
 
@@ -1063,18 +1259,30 @@ async fn add_music_request(
     query: String,
     state: State<'_, Arc<AppRuntime>>,
 ) -> Result<MusicSnapshot, String> {
-    let cfg = state.config_store.snapshot().await;
-    let info = {
-        let m = state.music.lock().await;
-        m.resolve_track(&query).await?
-    };
+    let cfg = state.config_store.snapshot_arc().await;
+    let info = state
+        .yt_resolver
+        .resolve(&query)
+        .await
+        .map_err(|e| e.to_string())?;
     {
         let mut m = state.music.lock().await;
         m.enqueue_resolved(info, "Streamer", &cfg.music, true)?;
     }
-    sync_music_state(&app, &state.overlay, &state.music, &cfg).await;
-    let ov = state.overlay.lock().await;
-    Ok(state.music.lock().await.snapshot(&cfg.music, ov.port(), ov.token()))
+    sync_music_state(
+        &app,
+        &state.overlay,
+        &state.music,
+        &state.labels,
+        &state.config_store,
+        &cfg,
+    )
+    .await;
+    let (port, token) = {
+        let ov = state.overlay.lock().await;
+        (ov.port(), ov.token().await)
+    };
+    Ok(state.music.lock().await.snapshot(&cfg.music, port, &token))
 }
 
 #[tauri::command]
@@ -1083,11 +1291,22 @@ async fn set_music_playing(
     playing: bool,
     state: State<'_, Arc<AppRuntime>>,
 ) -> Result<MusicSnapshot, String> {
-    let cfg = state.config_store.snapshot().await;
+    let cfg = state.config_store.snapshot_arc().await;
     state.music.lock().await.set_request_playing(playing);
-    sync_music_state(&app, &state.overlay, &state.music, &cfg).await;
-    let ov = state.overlay.lock().await;
-    Ok(state.music.lock().await.snapshot(&cfg.music, ov.port(), ov.token()))
+    sync_music_state(
+        &app,
+        &state.overlay,
+        &state.music,
+        &state.labels,
+        &state.config_store,
+        &cfg,
+    )
+    .await;
+    let (port, token) = {
+        let ov = state.overlay.lock().await;
+        (ov.port(), ov.token().await)
+    };
+    Ok(state.music.lock().await.snapshot(&cfg.music, port, &token))
 }
 
 #[tauri::command]
@@ -1095,11 +1314,22 @@ async fn skip_music_track(
     app: AppHandle,
     state: State<'_, Arc<AppRuntime>>,
 ) -> Result<MusicSnapshot, String> {
-    let cfg = state.config_store.snapshot().await;
+    let cfg = state.config_store.snapshot_arc().await;
     state.music.lock().await.advance();
-    sync_music_state(&app, &state.overlay, &state.music, &cfg).await;
-    let ov = state.overlay.lock().await;
-    Ok(state.music.lock().await.snapshot(&cfg.music, ov.port(), ov.token()))
+    sync_music_state(
+        &app,
+        &state.overlay,
+        &state.music,
+        &state.labels,
+        &state.config_store,
+        &cfg,
+    )
+    .await;
+    let (port, token) = {
+        let ov = state.overlay.lock().await;
+        (ov.port(), ov.token().await)
+    };
+    Ok(state.music.lock().await.snapshot(&cfg.music, port, &token))
 }
 
 #[tauri::command]
@@ -1108,11 +1338,22 @@ async fn remove_music_track(
     track_id: String,
     state: State<'_, Arc<AppRuntime>>,
 ) -> Result<MusicSnapshot, String> {
-    let cfg = state.config_store.snapshot().await;
+    let cfg = state.config_store.snapshot_arc().await;
     state.music.lock().await.remove_from_queue(&track_id);
-    sync_music_state(&app, &state.overlay, &state.music, &cfg).await;
-    let ov = state.overlay.lock().await;
-    Ok(state.music.lock().await.snapshot(&cfg.music, ov.port(), ov.token()))
+    sync_music_state(
+        &app,
+        &state.overlay,
+        &state.music,
+        &state.labels,
+        &state.config_store,
+        &cfg,
+    )
+    .await;
+    let (port, token) = {
+        let ov = state.overlay.lock().await;
+        (ov.port(), ov.token().await)
+    };
+    Ok(state.music.lock().await.snapshot(&cfg.music, port, &token))
 }
 
 #[tauri::command]
@@ -1120,11 +1361,22 @@ async fn clear_music_queue(
     app: AppHandle,
     state: State<'_, Arc<AppRuntime>>,
 ) -> Result<MusicSnapshot, String> {
-    let cfg = state.config_store.snapshot().await;
+    let cfg = state.config_store.snapshot_arc().await;
     state.music.lock().await.clear_queue();
-    sync_music_state(&app, &state.overlay, &state.music, &cfg).await;
-    let ov = state.overlay.lock().await;
-    Ok(state.music.lock().await.snapshot(&cfg.music, ov.port(), ov.token()))
+    sync_music_state(
+        &app,
+        &state.overlay,
+        &state.music,
+        &state.labels,
+        &state.config_store,
+        &cfg,
+    )
+    .await;
+    let (port, token) = {
+        let ov = state.overlay.lock().await;
+        (ov.port(), ov.token().await)
+    };
+    Ok(state.music.lock().await.snapshot(&cfg.music, port, &token))
 }
 
 #[tauri::command]
@@ -1134,19 +1386,31 @@ async fn export_config_json(state: State<'_, Arc<AppRuntime>>) -> Result<String,
 }
 
 #[tauri::command]
+async fn write_backup_file(path: String, state: State<'_, Arc<AppRuntime>>) -> Result<(), String> {
+    let cfg = state.config_store.snapshot().await;
+    let json = serde_json::to_string_pretty(&cfg).map_err(|err| err.to_string())?;
+    let dest = PathBuf::from(path);
+    tokio::task::spawn_blocking(move || write_bytes_atomic(&dest, json.as_bytes()))
+        .await
+        .map_err(|err| format!("no se pudo guardar el respaldo: {err}"))?
+        .map_err(String::from)
+}
+
+#[tauri::command]
 async fn import_config_json(
+    app: AppHandle,
     raw_json: String,
     state: State<'_, Arc<AppRuntime>>,
 ) -> Result<AppConfig, String> {
     let parsed: AppConfig = serde_json::from_str(&raw_json)
         .map_err(|err| format!("JSON inválido: {err}"))?;
     let saved = state.config_store.replace(parsed).await.map_err(String::from)?;
-    state
-        .overlay
-        .lock()
-        .await
-        .sync_config(saved.overlays.clone())
-        .await;
+    {
+        let ov = state.overlay.lock().await;
+        ov.sync_token(saved.overlay_token.clone()).await;
+        ov.sync_config(saved.overlays.clone()).await;
+    }
+    let _ = app.emit("kickflip:config", &saved);
     Ok(saved)
 }
 
@@ -1211,7 +1475,10 @@ async fn check_for_update(app: AppHandle) -> Result<UpdateCheckResult, String> {
 }
 
 #[tauri::command]
-async fn install_update(app: AppHandle) -> Result<(), String> {
+async fn install_update(
+    app: AppHandle,
+    state: State<'_, Arc<AppRuntime>>,
+) -> Result<(), String> {
     if is_portable_mode() {
         return Err(String::from(
             "La versión portable no se auto-actualiza; bajá el nuevo zip desde Releases.",
@@ -1230,5 +1497,10 @@ async fn install_update(app: AppHandle) -> Result<(), String> {
         .download_and_install(|_, _| {}, || {})
         .await
         .map_err(|e| format!("error instalando actualización: {e}"))?;
+
+    let _ = state.config_store.flush_if_dirty().await;
+    state.kick.disconnect().await;
+    state.kick.close_session_windows(&app).await;
+    state.overlay.lock().await.shutdown();
     app.restart();
 }

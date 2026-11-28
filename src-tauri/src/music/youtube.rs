@@ -41,6 +41,7 @@ pub fn extract_youtube_id(input: &str) -> Option<String> {
     None
 }
 
+#[derive(Clone)]
 pub struct YoutubeResolver {
     http: reqwest::Client,
 }
@@ -109,6 +110,7 @@ impl YoutubeResolver {
         let html = self
             .http
             .get(format!("https://www.youtube.com/watch?v={video_id}"))
+            .header(reqwest::header::COOKIE, "CONSENT=YES+cb.20210328-17-p0.en+FX+000")
             .send()
             .await
             .ok()?

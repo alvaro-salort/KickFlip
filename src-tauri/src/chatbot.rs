@@ -174,8 +174,14 @@ impl Chatbot {
 
     fn mark_cooldown(&mut self, cmd: &ChatCommand, username: &str, now: Instant) {
         self.global_cooldowns.insert(cmd.id.clone(), now);
-        let key = format!("{}:{}", cmd.id, username.to_ascii_lowercase());
-        self.user_cooldowns.insert(key, now);
+        if cmd.user_cooldown_secs > 0 {
+            if self.user_cooldowns.len() > 1000 {
+                self.user_cooldowns
+                    .retain(|_, ts| now.duration_since(*ts) <= Duration::from_secs(600));
+            }
+            let key = format!("{}:{}", cmd.id, username.to_ascii_lowercase());
+            self.user_cooldowns.insert(key, now);
+        }
     }
 }
 

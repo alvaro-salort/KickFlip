@@ -33,6 +33,9 @@ pub struct AutoMod {
     permits: HashMap<String, Instant>,
     recent_msgs: HashMap<String, (String, u32, Instant)>,
     logs: VecDeque<ModLogEntry>,
+    cached_words_src: Vec<String>,
+    compiled_regexes: Vec<(String, Regex)>,
+    compiled_plain_words: Vec<(String, String)>,
 }
 
 impl Default for AutoMod {
@@ -47,14 +50,21 @@ impl AutoMod {
             permits: HashMap::new(),
             recent_msgs: HashMap::new(),
             logs: VecDeque::new(),
+            cached_words_src: Vec::new(),
+            compiled_regexes: Vec::new(),
+            compiled_plain_words: Vec::new(),
         }
     }
 
     pub fn permit_user(&mut self, username: &str, seconds: u64) {
         let key = username.trim().trim_start_matches('@').to_ascii_lowercase();
         if !key.is_empty() {
+            let now = Instant::now();
+            if self.permits.len() > 500 {
+                self.permits.retain(|_, until| *until >= now);
+            }
             self.permits
-                .insert(key, Instant::now() + Duration::from_secs(seconds.clamp(10, 600)));
+                .insert(key, now + Duration::from_secs(seconds.clamp(10, 600)));
         }
     }
 
@@ -75,24 +85,28 @@ impl AutoMod {
         }
 
         if cfg.banned_words_rule.enabled {
-            if let Some(word) = matches_banned_word(msg, &cfg.banned_words) {
+            self.sync_word_cache(&cfg.banned_words);
+            if let Some(word) = self.matches_banned_word(msg) {
                 return Some(self.record(event, &cfg.banned_words_rule, format!("Palabra prohibida: {word}")));
             }
         }
 
         if cfg.anti_links_rule.enabled
-            && !self.consume_if_permitted(&event.user.username)
             && has_blocked_link(msg, &cfg.allowed_domains)
+            && !self.consume_if_permitted(&event.user.username)
         {
             return Some(self.record(event, &cfg.anti_links_rule, String::from("Enlace no permitido")));
         }
 
-        if cfg.anti_caps_rule.enabled && is_excessive_caps(msg, cfg.caps_min_length, cfg.caps_max_percent) {
+        let clean_text = strip_kick_emotes(msg);
+        if cfg.anti_caps_rule.enabled
+            && is_excessive_caps(&clean_text, cfg.caps_min_length, cfg.caps_max_percent)
+        {
             return Some(self.record(event, &cfg.anti_caps_rule, String::from("Exceso de mayúsculas")));
         }
 
         if cfg.anti_spam_rule.enabled
-            && (has_excessive_repeats_or_symbols(msg, cfg.max_repeated_chars, cfg.max_symbols)
+            && (has_excessive_repeats_or_symbols(&clean_text, cfg.max_repeated_chars, cfg.max_symbols)
                 || self.is_duplicate_spam(&event.user.username, msg))
         {
             return Some(self.record(event, &cfg.anti_spam_rule, String::from("Spam / repetición")));
@@ -117,8 +131,12 @@ impl AutoMod {
 
     fn is_duplicate_spam(&mut self, username: &str, msg: &str) -> bool {
         let key = username.to_ascii_lowercase();
-        let norm = msg.to_ascii_lowercase();
+        let norm = msg.to_lowercase();
         let now = Instant::now();
+        if self.recent_msgs.len() > 500 && !self.recent_msgs.contains_key(&key) {
+            self.recent_msgs
+                .retain(|_, (_, _, ts)| now.duration_since(*ts) <= Duration::from_secs(25));
+        }
         let entry = self.recent_msgs.entry(key).or_insert((norm.clone(), 0, now));
         if entry.0 == norm && now.duration_since(entry.2) <= Duration::from_secs(20) {
             entry.1 += 1;
@@ -127,6 +145,44 @@ impl AutoMod {
         }
         *entry = (norm, 1, now);
         false
+    }
+
+    fn sync_word_cache(&mut self, words: &[String]) {
+        if self.cached_words_src == words {
+            return;
+        }
+        self.cached_words_src = words.to_vec();
+        self.compiled_regexes.clear();
+        self.compiled_plain_words.clear();
+        for raw in words {
+            let term = raw.trim();
+            if term.is_empty() {
+                continue;
+            }
+            if let Some(pattern) = term.strip_prefix("regex:") {
+                if let Ok(re) = Regex::new(pattern) {
+                    self.compiled_regexes.push((term.to_string(), re));
+                }
+            } else {
+                self.compiled_plain_words
+                    .push((term.to_string(), term.to_lowercase()));
+            }
+        }
+    }
+
+    fn matches_banned_word(&self, msg: &str) -> Option<String> {
+        let lower = msg.to_lowercase();
+        for (raw, pat) in &self.compiled_plain_words {
+            if lower.contains(pat) {
+                return Some(raw.clone());
+            }
+        }
+        for (raw, re) in &self.compiled_regexes {
+            if re.is_match(msg) {
+                return Some(raw.clone());
+            }
+        }
+        None
     }
 
     fn record(&mut self, event: &KickEvent, rule: &AutoModRuleConfig, reason: String) -> ModDecision {
@@ -150,41 +206,38 @@ impl AutoMod {
     }
 }
 
-fn matches_banned_word(msg: &str, words: &[String]) -> Option<String> {
-    let lower = msg.to_ascii_lowercase();
-    for raw in words {
-        let term = raw.trim();
-        if term.is_empty() {
-            continue;
-        }
-        if let Some(pattern) = term.strip_prefix("regex:") {
-            if let Ok(re) = Regex::new(pattern) {
-                if re.is_match(msg) {
-                    return Some(term.to_string());
-                }
-            }
-        } else if lower.contains(&term.to_ascii_lowercase()) {
-            return Some(term.to_string());
-        }
-    }
-    None
+fn strip_kick_emotes(msg: &str) -> std::borrow::Cow<'_, str> {
+    static EMOTE_RE: OnceLock<Regex> = OnceLock::new();
+    let re = EMOTE_RE.get_or_init(|| Regex::new(r"\[emote:\d+:[^\]]+\]").expect("emote regex"));
+    re.replace_all(msg, "")
 }
 
 fn has_blocked_link(msg: &str, allowed_domains: &[String]) -> bool {
-    static DOMAIN_RE: OnceLock<Regex> = OnceLock::new();
-    let re = DOMAIN_RE.get_or_init(|| {
-        Regex::new(r"(?i)(?:https?://)?(?:www\.)?([a-z0-9-]+\.[a-z]{2,})(?:/\S*)?").expect("domain regex")
+    static EXPLICIT_URL_RE: OnceLock<Regex> = OnceLock::new();
+    static BARE_DOMAIN_RE: OnceLock<Regex> = OnceLock::new();
+
+    let explicit_re = EXPLICIT_URL_RE.get_or_init(|| {
+        Regex::new(r"(?i)(?:https?://|www\.)([a-z0-9-]+(?:\.[a-z0-9-]+)+)").expect("explicit url regex")
     });
-    for caps in re.captures_iter(msg) {
-        let Some(domain) = caps.get(1).map(|m| m.as_str().to_ascii_lowercase()) else {
-            continue;
-        };
-        let is_allowed = allowed_domains.iter().any(|allowed| {
-            let clean = allowed.trim().to_ascii_lowercase();
-            !clean.is_empty() && (domain == clean || domain.ends_with(&format!(".{clean}")))
-        });
-        if !is_allowed {
-            return true;
+    let bare_re = BARE_DOMAIN_RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)\b([a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|io|gg|tv|xyz|me|co|es|ar|br|mx|cl|tv|live|stream|app|dev|site|shop|store|club|info|biz|ai|ly|to|cc))(?:/\S*)?\b",
+        )
+        .expect("bare domain regex")
+    });
+
+    for re in [explicit_re, bare_re] {
+        for caps in re.captures_iter(msg) {
+            let Some(domain) = caps.get(1).map(|m| m.as_str().trim_start_matches("www.").to_ascii_lowercase()) else {
+                continue;
+            };
+            let is_allowed = allowed_domains.iter().any(|allowed| {
+                let clean = allowed.trim().trim_start_matches("www.").to_ascii_lowercase();
+                !clean.is_empty() && (domain == clean || domain.ends_with(&format!(".{clean}")))
+            });
+            if !is_allowed {
+                return true;
+            }
         }
     }
     false
@@ -245,6 +298,30 @@ mod tests {
         assert!(mod_engine.evaluate(&cfg, &link_ev).is_some());
 
         mod_engine.permit_user("viewer", 60);
+        // Normal chat must NOT consume the user's !permit before they paste their link
+        let normal_ev = KickEvent {
+            kind: EventKind::Chat,
+            user: ChatUser {
+                username: String::from("viewer"),
+                roles: vec![ChatRole::Everyone],
+                ..Default::default()
+            },
+            message: String::from("hola.que tal [emote:123:KEKW] [emote:124:POG] [emote:125:GG] [emote:126:HYPE]"),
+            ..Default::default()
+        };
+        assert!(mod_engine.evaluate(&cfg, &normal_ev).is_none());
         assert!(mod_engine.evaluate(&cfg, &link_ev).is_none());
+
+        let allowed_clip = KickEvent {
+            kind: EventKind::Chat,
+            user: ChatUser {
+                username: String::from("viewer"),
+                roles: vec![ChatRole::Everyone],
+                ..Default::default()
+            },
+            message: String::from("mira https://clips.kick.com/clip/123"),
+            ..Default::default()
+        };
+        assert!(mod_engine.evaluate(&cfg, &allowed_clip).is_none());
     }
 }

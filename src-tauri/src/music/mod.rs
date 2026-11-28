@@ -61,8 +61,30 @@ impl MusicPlayer {
         }
     }
 
-    pub fn update_smtc(&mut self, track: SmtcTrack) -> bool {
-        let changed = self.smtc_track != track;
+    pub fn smtc_track_key(&self) -> Option<String> {
+        if !self.smtc_track.active {
+            return None;
+        }
+        Some(format!(
+            "{}|{}|{}|{}",
+            self.smtc_track.source_app,
+            self.smtc_track.title,
+            self.smtc_track.artist,
+            self.smtc_track.album
+        ))
+    }
+
+    pub fn update_smtc(&mut self, mut track: SmtcTrack) -> bool {
+        if track.cover_unchanged {
+            track.cover = self.smtc_track.cover.clone();
+        }
+        let changed = self.smtc_track.active != track.active
+            || self.smtc_track.title != track.title
+            || self.smtc_track.artist != track.artist
+            || self.smtc_track.album != track.album
+            || self.smtc_track.source_app != track.source_app
+            || self.smtc_track.is_playing != track.is_playing
+            || (!track.cover_unchanged && self.smtc_track.cover.is_some() != track.cover.is_some());
         self.smtc_track = track;
         changed
     }
@@ -129,15 +151,23 @@ impl MusicPlayer {
         }
     }
 
-    pub fn now_playing_text(&self, cfg: &MusicConfig) -> String {
-        let snap = self.snapshot(cfg, 3877, "");
-        if !snap.active_overlay.active {
+    pub fn now_playing_text(&self, _cfg: &MusicConfig) -> String {
+        if let Some(req) = &self.current_request {
+            if self.request_playing || !self.smtc_track.active {
+                return if req.author.is_empty() {
+                    req.title.clone()
+                } else {
+                    format!("{} - {}", req.author, req.title)
+                };
+            }
+        }
+        if !self.smtc_track.active {
             return String::from("Nada sonando");
         }
-        if snap.active_overlay.artist.is_empty() {
-            snap.active_overlay.title
+        if self.smtc_track.artist.is_empty() {
+            self.smtc_track.title.clone()
         } else {
-            format!("{} - {}", snap.active_overlay.artist, snap.active_overlay.title)
+            format!("{} - {}", self.smtc_track.artist, self.smtc_track.title)
         }
     }
 
@@ -181,8 +211,12 @@ impl MusicPlayer {
             if user_count >= cfg.max_per_user.max(1) {
                 return Err(format!("@{requested_by} ya alcanzó el máximo de pedidos en cola."));
             }
-            if cfg.max_duration_seconds > 0 && info.duration_secs > cfg.max_duration_seconds {
-                return Err(String::from("La canción supera la duración máxima permitida."));
+            if cfg.max_duration_seconds > 0
+                && (info.duration_secs == 0 || info.duration_secs > cfg.max_duration_seconds)
+            {
+                return Err(String::from(
+                    "La canción supera la duración máxima permitida o no se pudo verificar su duración.",
+                ));
             }
             let hay = format!("{} {}", info.title, info.author).to_ascii_lowercase();
             if cfg

@@ -7,10 +7,11 @@ pub struct SmtcTrack {
     pub source_app: String,
     pub is_playing: bool,
     pub cover: Option<(String, Vec<u8>)>,
+    pub cover_unchanged: bool,
 }
 
 #[cfg(windows)]
-pub fn read_current_smtc(source_filter: &str) -> SmtcTrack {
+pub fn read_current_smtc(source_filter: &str, last_key: Option<&str>) -> SmtcTrack {
     use windows::Media::Control::{
         GlobalSystemMediaTransportControlsSessionManager,
         GlobalSystemMediaTransportControlsSessionPlaybackStatus,
@@ -35,9 +36,8 @@ pub fn read_current_smtc(source_filter: &str) -> SmtcTrack {
                     .map(|id| id.to_string_lossy().to_ascii_lowercase().contains(&filter))
                     .unwrap_or(false)
             })
-            .or_else(|| manager.GetCurrentSession().ok())
     } else {
-        manager.GetCurrentSession().ok()
+        None
     };
 
     let Some(session) = session else {
@@ -68,22 +68,31 @@ pub fn read_current_smtc(source_filter: &str) -> SmtcTrack {
         return SmtcTrack::default();
     }
 
-    let cover = props.Thumbnail().ok().and_then(|thumb_ref| {
-        let stream = thumb_ref.OpenReadAsync().ok()?.get().ok()?;
-        let size = stream.Size().ok()?;
-        if size == 0 || size > 4 * 1024 * 1024 {
-            return None;
-        }
-        let mime = stream
-            .ContentType()
-            .map(|s| s.to_string_lossy())
-            .unwrap_or_else(|_| String::from("image/png"));
-        let reader = DataReader::CreateDataReader(&stream).ok()?;
-        reader.LoadAsync(size as u32).ok()?.get().ok()?;
-        let mut bytes = vec![0u8; size as usize];
-        reader.ReadBytes(&mut bytes).ok()?;
-        Some((mime, bytes))
-    });
+    let current_key = format!("{source_app}|{title}|{artist}|{album}");
+    let (cover, cover_unchanged) = if last_key == Some(current_key.as_str()) {
+        (None, true)
+    } else {
+        let fetched = props.Thumbnail().ok().and_then(|thumb_ref| {
+            let stream = thumb_ref.OpenReadAsync().ok()?.get().ok()?;
+            let size = stream.Size().ok()?;
+            if size == 0 || size > 4 * 1024 * 1024 {
+                return None;
+            }
+            let mime = stream
+                .ContentType()
+                .map(|s| s.to_string_lossy())
+                .unwrap_or_else(|_| String::from("image/png"));
+            let reader = DataReader::CreateDataReader(&stream).ok()?;
+            let loaded = reader.LoadAsync(size as u32).ok()?.get().ok()? as usize;
+            if loaded == 0 || loaded > size as usize {
+                return None;
+            }
+            let mut bytes = vec![0u8; loaded];
+            reader.ReadBytes(&mut bytes).ok()?;
+            Some((mime, bytes))
+        });
+        (fetched, false)
+    };
 
     SmtcTrack {
         active: true,
@@ -93,10 +102,11 @@ pub fn read_current_smtc(source_filter: &str) -> SmtcTrack {
         source_app,
         is_playing,
         cover,
+        cover_unchanged,
     }
 }
 
 #[cfg(not(windows))]
-pub fn read_current_smtc(_source_filter: &str) -> SmtcTrack {
+pub fn read_current_smtc(_source_filter: &str, _last_key: Option<&str>) -> SmtcTrack {
     SmtcTrack::default()
 }
