@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.1.0] - 2026-11-28
+
+### Agregado
+- Nuevo overlay **BRB / Ya empezamos** (`/brb`) con estilo graffiti, loop animado WebP, título editable, cuenta regresiva y pastillas de redes sociales, además de vista previa estática optimizada en la app.
+- Ícono de actualización estilo Discord (flecha entrando en bandeja con punto verde y tooltip al pasar el mouse) sobre Ajustes en la barra lateral cuando hay una nueva versión disponible.
+- Color de acento verde neón (`#53FC18`) por defecto en alertas para unificar la estética con toda la app.
+
+### Corregido y mejorado
+- **Audio y TTS sin ecos ni fugas**: salida de TTS configurada en `OverlayOnly` por defecto para evitar audio doble, cola secuencial con limpieza de elementos `<audio>`/`<video>` y `speechSynthesis`, corte inmediato al mutear (`ttsSkip`), silencio real con volumen en `0`, y `Notify` reactivo + poda asíncrona de caché en disco.
+- **Segundo plano y foco**: las ventanas ocultas de sesión de Kick ya no roban foco ni aparecen en la barra de tareas; serialización segura de evals, permisos `kick-bridge` por origen y cierre ordenado de servidor/conexiones al salir o actualizar.
+- **Estabilidad de Kick, AutoMod y Backups**: `Drop` en el socket de Pusher, IDs determinísticos SHA-256 para evitar alertas duplicadas, regex multi-label y caché de patrones en AutoMod, respaldo `.corrupt` en `config.json` y guardado directo a disco al exportar respaldos.
+- **Rendimiento y OBS ≤ 30**: reemplazo de `color-mix()` por `--accent-rgb`, desactivación de filtros SVG pesados en vista previa, streaming de medios por bloques, eliminación de `backdrop-filter` en la app principal y reproductor de YouTube persistente en segundo plano para la cola `!sr`.
+
 ## [1.0.0] - 2026-11-28
 
 ### Agregado
