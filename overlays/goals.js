@@ -15,7 +15,9 @@
     titleEl.textContent = goal.title || 'Meta';
     numEl.textContent = `${current} / ${target}`;
     fillEl.style.width = `${pct.toFixed(1)}%`;
-    wrapEl.style.setProperty('--accent', goal.accentColor || '#53FC18');
+    const rawColor = String(goal.accentColor || '').trim();
+    const safeColor = /^#[0-9a-fA-F]{3,8}$/.test(rawColor) ? rawColor : '#53FC18';
+    wrapEl.style.setProperty('--accent', safeColor);
   }
 
   connectOverlaySocket('goals', (msg) => {

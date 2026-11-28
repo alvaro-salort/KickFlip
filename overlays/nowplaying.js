@@ -6,10 +6,19 @@
   const artistEl = document.getElementById('np-artist');
   const reqEl = document.getElementById('np-requester');
 
+  let lastCoverKey = '';
+
+  coverEl.addEventListener('error', () => {
+    coverEl.style.display = 'none';
+  });
+
   function render(np) {
     if (!np || !np.active) {
       card.classList.add('is-hidden');
       card.classList.remove('is-playing');
+      lastCoverKey = '';
+      coverEl.removeAttribute('src');
+      coverEl.style.display = 'none';
       return;
     }
     card.classList.remove('is-hidden');
@@ -20,9 +29,18 @@
     reqEl.style.display = np.requestedBy ? 'block' : 'none';
 
     if (np.hasCover && np.coverUrl) {
-      coverEl.src = `${np.coverUrl}${np.coverUrl.includes('?') ? '&' : '?'}t=${Date.now()}`;
+      const nextKey = `${np.coverUrl}|${np.title || ''}|${np.artist || ''}`;
+      if (nextKey !== lastCoverKey) {
+        lastCoverKey = nextKey;
+        const isLocal = np.coverUrl.includes('/api/music/cover');
+        coverEl.src = isLocal
+          ? `${np.coverUrl}${np.coverUrl.includes('?') ? '&' : '?'}t=${Date.now()}`
+          : np.coverUrl;
+      }
       coverEl.style.display = 'block';
     } else {
+      lastCoverKey = '';
+      coverEl.removeAttribute('src');
       coverEl.style.display = 'none';
     }
   }

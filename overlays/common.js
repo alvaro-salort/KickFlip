@@ -31,8 +31,19 @@
   function connectOverlaySocket(widget, onMessage) {
     let ws = null;
     let attempt = 0;
+    let closed = false;
+    let reconnectTimer = null;
+
+    function clearReconnect() {
+      if (reconnectTimer !== null) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+    }
 
     function open() {
+      if (closed) return;
+      clearReconnect();
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const url = `${proto}//${window.location.host}/ws?token=${encodeURIComponent(token)}&widget=${encodeURIComponent(widget)}`;
       ws = new WebSocket(url);
@@ -51,13 +62,42 @@
       });
 
       ws.addEventListener('close', () => {
+        ws = null;
+        if (closed) return;
         attempt += 1;
-        const delay = Math.min(15000, 1000 * Math.pow(1.6, attempt));
-        setTimeout(open, delay);
+        const maxDelay = attempt > 5 ? 60000 : 15000;
+        const base = Math.min(maxDelay, 1000 * Math.pow(1.6, attempt));
+        const jitter = base * (0.75 + Math.random() * 0.5);
+        reconnectTimer = setTimeout(open, Math.round(jitter));
       });
     }
 
+    function handleOnline() {
+      if (!closed && !ws) {
+        attempt = 0;
+        open();
+      }
+    }
+
+    function cleanup() {
+      closed = true;
+      clearReconnect();
+      window.removeEventListener('online', handleOnline);
+      if (ws) {
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
+        ws = null;
+      }
+    }
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('pagehide', cleanup);
+
     open();
+    return cleanup;
   }
 
   window.KickFlipOverlay = {

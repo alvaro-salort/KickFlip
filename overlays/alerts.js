@@ -6,29 +6,51 @@
   const ctx = canvas ? canvas.getContext('2d') : null;
   const alertQueue = [];
   const ttsQueue = [];
+  const MAX_ALERT_QUEUE = 50;
+  const MAX_TTS_QUEUE = 25;
+
   let showingAlert = false;
   let playingTts = false;
   let activeTtsAudio = null;
+  let activeAlertAudio = null;
+  let activeTtsToken = 0;
+  let activeTtsCleaners = null;
+  let ttsWatchdogTimer = null;
   let paused = false;
 
+  let sharedAudioCtx = null;
   let rafId = null;
   let transientParticles = [];
   let persistentSpeckles = [];
   let nozzlePasses = [];
   let animStartTime = 0;
+  let lastFrameTime = 0;
+  let mistSprite = null;
+  let mistSpriteColor = '';
+
+  function getSharedAudioContext() {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return null;
+    if (!sharedAudioCtx) {
+      sharedAudioCtx = new AudioCtx();
+    }
+    if (sharedAudioCtx.state === 'suspended') {
+      sharedAudioCtx.resume().catch((err) => {
+        console.warn('[KickFlip Alerts] AudioContext resume blocked:', err);
+      });
+    }
+    return sharedAudioCtx;
+  }
 
   function resizeCanvas() {
     if (!canvas || !ctx) return;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = window.innerWidth;
-    const h = window.innerHeight;
-    canvas.width = Math.round(w * dpr);
-    canvas.height = Math.round(h * dpr);
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
   }
 
   function resetSprayCanvas() {
-    if (rafId) {
+    if (rafId !== null) {
       cancelAnimationFrame(rafId);
       rafId = null;
     }
@@ -42,17 +64,42 @@
   window.addEventListener('resize', resizeCanvas);
   resizeCanvas();
 
+  function sanitizeHexColor(hex) {
+    const raw = String(hex || '').trim();
+    return /^#[0-9a-fA-F]{3,8}$/.test(raw) ? raw : '#53FC18';
+  }
+
   function hexToRgb(hex) {
-    const clean = String(hex || '#53FC18').replace('#', '').trim();
+    const clean = sanitizeHexColor(hex).replace('#', '');
     const full =
       clean.length === 3
         ? clean
             .split('')
             .map((c) => c + c)
             .join('')
-        : clean.padEnd(6, '0').slice(0, 6);
+        : clean.slice(0, 6).padEnd(6, '0');
     const num = parseInt(full, 16) || 0x53fc18;
     return { r: (num >> 16) & 255, g: (num >> 8) & 255, b: num & 255 };
+  }
+
+  function getMistSprite(rgb, hex) {
+    if (mistSprite && mistSpriteColor === hex) return mistSprite;
+    const size = 64;
+    const half = size / 2;
+    const off = document.createElement('canvas');
+    off.width = size;
+    off.height = size;
+    const octx = off.getContext('2d');
+    if (octx) {
+      const grad = octx.createRadialGradient(half, half, 0, half, half, half);
+      grad.addColorStop(0, `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 1)`);
+      grad.addColorStop(1, `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0)`);
+      octx.fillStyle = grad;
+      octx.fillRect(0, 0, size, size);
+    }
+    mistSprite = off;
+    mistSpriteColor = hex;
+    return mistSprite;
   }
 
   function getElementSprayLine(el, startDelay, duration, spreadY, intensity) {
@@ -74,7 +121,10 @@
   }
 
   function startLiveSprayEffect(cardEl, accentHex, animationType) {
-    if (!canvas || !ctx) return;
+    if (!canvas || !ctx || !cardEl.isConnected) {
+      rafId = null;
+      return;
+    }
     resetSprayCanvas();
 
     const titleEl = cardEl.querySelector('.alert-title');
@@ -94,43 +144,46 @@
     }
 
     const rgb = hexToRgb(accentHex);
+    const sprite = getMistSprite(rgb, accentHex);
     animStartTime = performance.now();
+    lastFrameTime = animStartTime;
 
     function emitNozzleBurst(x, y, spreadY, intensity) {
-      const mistCount = Math.max(2, Math.round(3 * intensity));
-      for (let i = 0; i < mistCount; i++) {
-        const angle = Math.random() * Math.PI * 2;
-        const speed = 0.25 + Math.random() * 1.1;
-        transientParticles.push({
-          kind: 'mist',
-          x: x + (Math.random() - 0.5) * 14,
-          y: y + (Math.random() - 0.5) * spreadY,
-          vx: Math.cos(angle) * speed + 0.45,
-          vy: Math.sin(angle) * speed - 0.12,
-          r: (14 + Math.random() * 18) * intensity,
-          alpha: (0.14 + Math.random() * 0.14) * intensity,
-          decay: 0.011 + Math.random() * 0.01,
-          rgb
-        });
-      }
+      if (transientParticles.length < 220) {
+        const mistCount = Math.max(1, Math.round(2 * intensity));
+        for (let i = 0; i < mistCount; i++) {
+          const angle = Math.random() * Math.PI * 2;
+          const speed = 0.25 + Math.random() * 1.1;
+          transientParticles.push({
+            kind: 'mist',
+            x: x + (Math.random() - 0.5) * 14,
+            y: y + (Math.random() - 0.5) * spreadY,
+            vx: Math.cos(angle) * speed + 0.45,
+            vy: Math.sin(angle) * speed - 0.12,
+            r: (14 + Math.random() * 18) * intensity,
+            alpha: (0.14 + Math.random() * 0.14) * intensity,
+            decay: 0.011 + Math.random() * 0.01
+          });
+        }
 
-      const dropCount = Math.max(5, Math.round(12 * intensity));
-      for (let i = 0; i < dropCount; i++) {
-        const spreadAngle = (Math.random() - 0.5) * Math.PI * 1.6;
-        const speed = 0.7 + Math.random() * 2.8;
-        const roll = Math.random();
-        const color = roll < 0.62 ? accentHex : roll < 0.9 ? '#07090a' : '#ffffff';
-        transientParticles.push({
-          kind: 'drop',
-          x: x + (Math.random() - 0.5) * 18,
-          y: y + (Math.random() - 0.5) * (spreadY * 1.3),
-          vx: Math.cos(spreadAngle) * speed + 0.55,
-          vy: Math.sin(spreadAngle) * speed,
-          r: 0.8 + Math.random() * 2.0,
-          alpha: 0.75 + Math.random() * 0.25,
-          decay: 0.028 + Math.random() * 0.025,
-          color
-        });
+        const dropCount = Math.max(4, Math.round(9 * intensity));
+        for (let i = 0; i < dropCount; i++) {
+          const spreadAngle = (Math.random() - 0.5) * Math.PI * 1.6;
+          const speed = 0.7 + Math.random() * 2.8;
+          const roll = Math.random();
+          const color = roll < 0.62 ? accentHex : roll < 0.9 ? '#07090a' : '#ffffff';
+          transientParticles.push({
+            kind: 'drop',
+            x: x + (Math.random() - 0.5) * 18,
+            y: y + (Math.random() - 0.5) * (spreadY * 1.3),
+            vx: Math.cos(spreadAngle) * speed + 0.55,
+            vy: Math.sin(spreadAngle) * speed,
+            r: 0.8 + Math.random() * 2.0,
+            alpha: 0.75 + Math.random() * 0.25,
+            decay: 0.028 + Math.random() * 0.025,
+            color
+          });
+        }
       }
 
       if (persistentSpeckles.length < 130 && Math.random() < 0.72 * intensity) {
@@ -152,6 +205,9 @@
 
     function step(now) {
       const elapsed = now - animStartTime;
+      const dtScale = Math.min(50, Math.max(4, now - lastFrameTime)) / 16.667;
+      lastFrameTime = now;
+
       ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
 
       let anyPassActive = false;
@@ -181,13 +237,14 @@
         ctx.fill();
       }
 
+      const drag = Math.pow(0.96, dtScale);
       for (let i = transientParticles.length - 1; i >= 0; i--) {
         const pt = transientParticles[i];
-        pt.x += pt.vx;
-        pt.y += pt.vy;
-        pt.vx *= 0.96;
-        pt.vy *= 0.96;
-        pt.alpha -= pt.decay;
+        pt.x += pt.vx * dtScale;
+        pt.y += pt.vy * dtScale;
+        pt.vx *= drag;
+        pt.vy *= drag;
+        pt.alpha -= pt.decay * dtScale;
 
         if (pt.alpha <= 0.01) {
           transientParticles.splice(i, 1);
@@ -195,15 +252,9 @@
         }
 
         if (pt.kind === 'mist') {
-          pt.r += 0.45;
-          const grad = ctx.createRadialGradient(pt.x, pt.y, 0, pt.x, pt.y, pt.r);
-          grad.addColorStop(0, `rgba(${pt.rgb.r}, ${pt.rgb.g}, ${pt.rgb.b}, ${pt.alpha.toFixed(3)})`);
-          grad.addColorStop(1, `rgba(${pt.rgb.r}, ${pt.rgb.g}, ${pt.rgb.b}, 0)`);
-          ctx.globalAlpha = 1;
-          ctx.fillStyle = grad;
-          ctx.beginPath();
-          ctx.arc(pt.x, pt.y, pt.r, 0, Math.PI * 2);
-          ctx.fill();
+          pt.r += 0.45 * dtScale;
+          ctx.globalAlpha = Math.max(0, Math.min(1, pt.alpha));
+          ctx.drawImage(sprite, pt.x - pt.r, pt.y - pt.r, pt.r * 2, pt.r * 2);
         } else {
           ctx.globalAlpha = pt.alpha;
           ctx.fillStyle = pt.color;
@@ -229,13 +280,40 @@
     stage.innerHTML = '<div class="preview-idle">Transparente en OBS · Tocá «Enviar prueba»</div>';
   }
 
-  function playBuiltinSound(name, volume) {
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) return;
+  function releaseMediaElement(el) {
+    if (!el) return;
     try {
-      const ctxAudio = new AudioCtx();
+      el.pause();
+      el.removeAttribute('src');
+      el.load();
+    } catch {
+      // ignore teardown errors
+    }
+  }
+
+  function stopActiveAlertAudio() {
+    if (activeAlertAudio) {
+      releaseMediaElement(activeAlertAudio);
+      activeAlertAudio = null;
+    }
+  }
+
+  function cleanupStageMedia() {
+    stopActiveAlertAudio();
+    const vids = stage.querySelectorAll('video');
+    vids.forEach((v) => releaseMediaElement(v));
+  }
+
+  function playBuiltinSound(name, volume) {
+    const vol = Number.isFinite(volume) ? Math.max(0, Math.min(1, volume)) : 0.8;
+    if (vol === 0) return;
+
+    const ctxAudio = getSharedAudioContext();
+    if (!ctxAudio) return;
+
+    try {
       const gain = ctxAudio.createGain();
-      gain.gain.value = Math.max(0.01, Math.min(1, volume || 0.8)) * 0.35;
+      gain.gain.value = vol * 0.35;
       gain.connect(ctxAudio.destination);
 
       const notes =
@@ -254,23 +332,54 @@
         osc.type = name === 'airhorn' ? 'sawtooth' : 'triangle';
         osc.frequency.setValueAtTime(freq, ctxAudio.currentTime + idx * 0.08);
         osc.connect(gain);
+        if (idx === notes.length - 1) {
+          osc.addEventListener(
+            'ended',
+            () => {
+              try {
+                osc.disconnect();
+                gain.disconnect();
+              } catch {
+                // ignore
+              }
+            },
+            { once: true }
+          );
+        }
         osc.start(ctxAudio.currentTime + idx * 0.08);
         osc.stop(ctxAudio.currentTime + idx * 0.08 + 0.18);
       });
-    } catch {
-      // Autoplay blocked until interaction
+    } catch (err) {
+      console.warn('[KickFlip Alerts] builtin audio failed:', err);
     }
   }
 
   function playAlertSound(alert) {
+    if (isPreview) return;
+    stopActiveAlertAudio();
     if (alert.soundUrl) {
+      const vol = Number.isFinite(alert.volume) ? Math.max(0, Math.min(1, alert.volume)) : 0.85;
+      if (vol === 0) return;
       const audio = new Audio(alert.soundUrl);
-      audio.volume = Math.max(0, Math.min(1, alert.volume ?? 0.85));
-      audio.play().catch(() => {});
+      audio.volume = vol;
+      activeAlertAudio = audio;
+      audio.addEventListener(
+        'ended',
+        () => {
+          if (activeAlertAudio === audio) {
+            releaseMediaElement(audio);
+            activeAlertAudio = null;
+          }
+        },
+        { once: true }
+      );
+      audio.play().catch((err) => {
+        console.warn('[KickFlip Alerts] alert audio play failed:', err);
+      });
       return;
     }
     if (alert.soundBuiltin) {
-      playBuiltinSound(alert.soundBuiltin, alert.volume ?? 0.85);
+      playBuiltinSound(alert.soundBuiltin, alert.volume);
     }
   }
 
@@ -278,13 +387,19 @@
     if (showingAlert || paused || alertQueue.length === 0) return;
     showingAlert = true;
     resetSprayCanvas();
+    cleanupStageMedia();
 
     const alert = alertQueue.shift();
-    const animClass = `anim-${alert.animation || 'slideKick'}`;
-    const accent = alert.accentColor || '#53FC18';
+    const animName = ['slideKick', 'popSticker', 'glitchFlip'].includes(alert.animation)
+      ? alert.animation
+      : 'slideKick';
+    const animClass = `anim-${animName}`;
+    const accent = sanitizeHexColor(alert.accentColor);
+    const rgb = hexToRgb(accent);
     const safeTitle = escapeHtml(alert.title);
 
     document.documentElement.style.setProperty('--accent', accent);
+    document.documentElement.style.setProperty('--accent-rgb', `${rgb.r}, ${rgb.g}, ${rgb.b}`);
 
     const mediaHtml = alert.mediaUrl
       ? alert.mediaIsVideo
@@ -293,7 +408,7 @@
       : '';
 
     stage.innerHTML = `
-      <div class="alert-card ${animClass}" style="--accent:${escapeHtml(accent)}">
+      <div class="alert-card ${animClass}" style="--accent:${accent};--accent-rgb:${rgb.r}, ${rgb.g}, ${rgb.b}">
         ${mediaHtml}
         <div class="alert-title kf-paint-reveal" data-text="${safeTitle}">
           <span class="kf-title-ink">${safeTitle}</span>
@@ -313,7 +428,7 @@
 
     const cardEl = stage.firstElementChild;
     if (cardEl) {
-      requestAnimationFrame(() => startLiveSprayEffect(cardEl, accent, alert.animation));
+      rafId = requestAnimationFrame(() => startLiveSprayEffect(cardEl, accent, animName));
     }
 
     playAlertSound(alert);
@@ -325,6 +440,7 @@
       if (canvas) canvas.classList.add('is-exiting');
       setTimeout(() => {
         resetSprayCanvas();
+        cleanupStageMedia();
         stage.innerHTML = '';
         showingAlert = false;
         if (isPreview) {
@@ -340,24 +456,62 @@
     }, duration);
   }
 
+  function teardownCurrentTts() {
+    if (ttsWatchdogTimer !== null) {
+      clearTimeout(ttsWatchdogTimer);
+      ttsWatchdogTimer = null;
+    }
+    if (activeTtsCleaners) {
+      activeTtsCleaners();
+      activeTtsCleaners = null;
+    }
+    if (activeTtsAudio) {
+      releaseMediaElement(activeTtsAudio);
+      activeTtsAudio = null;
+    }
+    if ('speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+  }
+
   function nextTts() {
     if (playingTts || ttsQueue.length === 0) return;
     playingTts = true;
     const item = ttsQueue.shift();
+    const tokenId = ++activeTtsToken;
+    let settled = false;
 
     const finish = () => {
-      activeTtsAudio = null;
+      if (settled || tokenId !== activeTtsToken) return;
+      settled = true;
+      teardownCurrentTts();
       playingTts = false;
       nextTts();
     };
 
+    const watchdogMs = Math.max(15000, (String(item.text || '').length || 20) * 180);
+    ttsWatchdogTimer = setTimeout(() => {
+      console.warn('[KickFlip TTS] overlay playback watchdog timeout');
+      finish();
+    }, watchdogMs);
+
     if (!item.useWebSpeech && item.audioUrl) {
       const audio = new Audio(item.audioUrl);
-      audio.volume = Math.max(0, Math.min(1, item.volume ?? 0.9));
+      const vol = Number.isFinite(item.volume) ? Math.max(0, Math.min(1, item.volume)) : 0.9;
+      audio.volume = vol;
       activeTtsAudio = audio;
-      audio.addEventListener('ended', finish, { once: true });
-      audio.addEventListener('error', finish, { once: true });
-      audio.play().catch(finish);
+      const onEnd = () => finish();
+      const onErr = () => finish();
+      audio.addEventListener('ended', onEnd, { once: true });
+      audio.addEventListener('error', onErr, { once: true });
+      activeTtsCleaners = () => {
+        audio.removeEventListener('ended', onEnd);
+        audio.removeEventListener('error', onErr);
+      };
+      audio.play().catch((err) => {
+        console.warn('[KickFlip TTS] overlay audio play failed:', err);
+        finish();
+      });
       return;
     }
 
@@ -365,9 +519,13 @@
       const utter = new SpeechSynthesisUtterance(item.text);
       utter.lang = 'es-ES';
       utter.rate = Math.max(0.5, Math.min(2, item.speed || 1));
-      utter.volume = Math.max(0, Math.min(1, item.volume ?? 0.9));
+      utter.volume = Number.isFinite(item.volume) ? Math.max(0, Math.min(1, item.volume)) : 0.9;
       utter.onend = finish;
       utter.onerror = finish;
+      activeTtsCleaners = () => {
+        utter.onend = null;
+        utter.onerror = null;
+      };
       window.speechSynthesis.speak(utter);
     } else {
       finish();
@@ -375,13 +533,8 @@
   }
 
   function skipTts() {
-    if (activeTtsAudio) {
-      activeTtsAudio.pause();
-      activeTtsAudio = null;
-    }
-    if ('speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-    }
+    activeTtsToken += 1;
+    teardownCurrentTts();
     playingTts = false;
     nextTts();
   }
@@ -389,17 +542,20 @@
   connectOverlaySocket('alerts', (msg) => {
     if (msg.type === 'hello' || msg.type === 'config') {
       paused = Boolean(msg.alertsPaused ?? msg.overlays?.alertsPaused);
+      if (paused) stopActiveAlertAudio();
       renderIdleHint();
       if (!paused) nextAlert();
       return;
     }
     if (msg.type === 'alert' && msg.alert) {
+      if (alertQueue.length >= MAX_ALERT_QUEUE) alertQueue.shift();
       alertQueue.push(msg.alert);
       nextAlert();
       return;
     }
     if (msg.type === 'tts' && msg.tts) {
       if (isPreview) return;
+      if (ttsQueue.length >= MAX_TTS_QUEUE) ttsQueue.shift();
       ttsQueue.push(msg.tts);
       nextTts();
       return;
@@ -407,6 +563,12 @@
     if (msg.type === 'ttsSkip') {
       skipTts();
     }
+  });
+
+  window.addEventListener('pagehide', () => {
+    resetSprayCanvas();
+    cleanupStageMedia();
+    teardownCurrentTts();
   });
 
   renderIdleHint();
