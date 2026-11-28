@@ -1,0 +1,659 @@
+use crate::config::{AppConfig, OverlaysConfig};
+use crate::error::{AppError, AppResult};
+use crate::events::LabelSnapshot;
+use axum::body::Body;
+use axum::extract::ws::{Message, WebSocket};
+use axum::extract::{Path as AxumPath, Query, State, WebSocketUpgrade};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::get;
+use axum::Router;
+use futures_util::{SinkExt, StreamExt};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, VecDeque};
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio::net::TcpListener;
+use tokio::sync::{broadcast, RwLock};
+use tokio::task::JoinHandle;
+use tower_http::cors::{Any, CorsLayer};
+
+const MAX_PORT_TRIES: u16 = 20;
+const MAX_TTS_AUDIO_ITEMS: usize = 32;
+const WS_CHANNEL_CAP: usize = 256;
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct NowPlayingState {
+    pub active: bool,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub source: String,
+    pub requested_by: String,
+    pub is_playing: bool,
+    pub has_cover: bool,
+    pub duration_secs: u64,
+    pub cover_url: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HelloSnapshot {
+    #[serde(rename = "type")]
+    msg_type: &'static str,
+    overlays: OverlaysConfig,
+    labels: LabelSnapshot,
+    now_playing: NowPlayingState,
+    alerts_paused: bool,
+}
+
+pub type CoverImage = (String, Vec<u8>);
+
+#[derive(Clone)]
+pub struct OverlayState {
+    pub token: String,
+    pub overlays_dir: PathBuf,
+    pub sounds_dir: PathBuf,
+    pub media_dir: PathBuf,
+    pub tx: broadcast::Sender<String>,
+    pub overlays_cfg: Arc<RwLock<OverlaysConfig>>,
+    pub labels: Arc<RwLock<LabelSnapshot>>,
+    pub now_playing: Arc<RwLock<NowPlayingState>>,
+    pub cover_bytes: Arc<RwLock<Option<CoverImage>>>,
+    pub tts_audio: Arc<RwLock<TtsAudioStore>>,
+}
+
+#[derive(Default)]
+pub struct TtsAudioStore {
+    order: VecDeque<String>,
+    map: HashMap<String, Vec<u8>>,
+}
+
+impl TtsAudioStore {
+    pub fn insert(&mut self, id: String, bytes: Vec<u8>) {
+        if let std::collections::hash_map::Entry::Occupied(mut entry) = self.map.entry(id.clone()) {
+            entry.insert(bytes);
+            return;
+        }
+        while self.order.len() >= MAX_TTS_AUDIO_ITEMS {
+            if let Some(oldest) = self.order.pop_front() {
+                self.map.remove(&oldest);
+            }
+        }
+        self.order.push_back(id.clone());
+        self.map.insert(id, bytes);
+    }
+
+    pub fn get(&self, id: &str) -> Option<&[u8]> {
+        self.map.get(id).map(Vec::as_slice)
+    }
+}
+
+pub struct OverlayServer {
+    port: u16,
+    state: OverlayState,
+    task: Option<JoinHandle<()>>,
+}
+
+#[derive(Deserialize)]
+struct TokenQuery {
+    token: Option<String>,
+}
+
+impl OverlayServer {
+    pub async fn start(
+        config: &AppConfig,
+        overlays_dir: PathBuf,
+        sounds_dir: PathBuf,
+        media_dir: PathBuf,
+    ) -> AppResult<Self> {
+        let (tx, _) = broadcast::channel(WS_CHANNEL_CAP);
+        let state = OverlayState {
+            token: config.overlay_token.clone(),
+            overlays_dir,
+            sounds_dir,
+            media_dir,
+            tx,
+            overlays_cfg: Arc::new(RwLock::new(config.overlays.clone())),
+            labels: Arc::new(RwLock::new(LabelSnapshot::default())),
+            now_playing: Arc::new(RwLock::new(NowPlayingState::default())),
+            cover_bytes: Arc::new(RwLock::new(None)),
+            tts_audio: Arc::new(RwLock::new(TtsAudioStore::default())),
+        };
+
+        let mut bound = None;
+        for offset in 0..MAX_PORT_TRIES {
+            let candidate = config.overlay_port.saturating_add(offset);
+            let addr = SocketAddr::from(([127, 0, 0, 1], candidate));
+            if let Ok(listener) = TcpListener::bind(addr).await {
+                bound = Some((candidate, listener));
+                break;
+            }
+        }
+
+        let (port, listener) = bound
+            .ok_or_else(|| AppError::Config(String::from("no available port for overlay server")))?;
+
+        let router = build_router(state.clone());
+        let task = tokio::spawn(async move {
+            if let Err(err) = axum::serve(listener, router).await {
+                tracing::error!(error = %err, "overlay server stopped");
+            }
+        });
+
+        tracing::info!(port, "overlay server listening");
+        Ok(Self {
+            port,
+            state,
+            task: Some(task),
+        })
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    pub fn token(&self) -> &str {
+        &self.state.token
+    }
+
+    pub fn broadcast_json<T: Serialize>(&self, payload: &T) {
+        if let Ok(text) = serde_json::to_string(payload) {
+            let _ = self.state.tx.send(text);
+        }
+    }
+
+    pub async fn sync_config(&self, overlays: OverlaysConfig) {
+        {
+            let mut guard = self.state.overlays_cfg.write().await;
+            *guard = overlays.clone();
+        }
+        self.broadcast_json(&serde_json::json!({
+            "type": "config",
+            "overlays": overlays,
+        }));
+    }
+
+    pub async fn sync_labels(&self, labels: LabelSnapshot) {
+        {
+            let mut guard = self.state.labels.write().await;
+            *guard = labels.clone();
+        }
+        self.broadcast_json(&serde_json::json!({
+            "type": "labels",
+            "labels": labels,
+        }));
+    }
+
+    pub async fn sync_now_playing(
+        &self,
+        now_playing: NowPlayingState,
+        cover: Option<(String, Vec<u8>)>,
+    ) {
+        {
+            let mut cover_guard = self.state.cover_bytes.write().await;
+            *cover_guard = cover;
+        }
+        {
+            let mut np_guard = self.state.now_playing.write().await;
+            *np_guard = now_playing.clone();
+        }
+        self.broadcast_json(&serde_json::json!({
+            "type": "nowPlaying",
+            "nowPlaying": now_playing,
+        }));
+    }
+
+    pub async fn store_tts_audio(&self, id: String, bytes: Vec<u8>) -> String {
+        let mut guard = self.state.tts_audio.write().await;
+        guard.insert(id.clone(), bytes);
+        format!(
+            "http://127.0.0.1:{}/api/tts/{}?token={}",
+            self.port, id, self.state.token
+        )
+    }
+
+    pub fn shutdown(&mut self) {
+        if let Some(handle) = self.task.take() {
+            handle.abort();
+        }
+    }
+}
+
+impl Drop for OverlayServer {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+pub fn build_router(state: OverlayState) -> Router {
+    let cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods(Any)
+        .allow_headers(Any);
+
+    Router::new()
+        .route("/health", get(health_handler))
+        .route("/ws", get(ws_handler))
+        .route("/alerts", get(serve_alerts_html))
+        .route("/chat", get(serve_chat_html))
+        .route("/goals", get(serve_goals_html))
+        .route("/labels", get(serve_labels_html))
+        .route("/nowplaying", get(serve_nowplaying_html))
+        .route("/assets/{file}", get(serve_overlay_asset))
+        .route("/sounds/{file}", get(serve_sound_file))
+        .route("/media/{file}", get(serve_media_file))
+        .route("/api/tts/{id}", get(serve_tts_audio))
+        .route("/api/music/cover", get(serve_music_cover))
+        .layer(cors)
+        .with_state(state)
+}
+
+fn token_matches(expected: &str, received: Option<&str>) -> bool {
+    let Some(got) = received else {
+        return false;
+    };
+    let left = expected.as_bytes();
+    let right = got.as_bytes();
+    if left.is_empty() || left.len() != right.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (a, b) in left.iter().zip(right.iter()) {
+        diff |= a ^ b;
+    }
+    diff == 0
+}
+
+fn authorize(state: &OverlayState, query: &TokenQuery) -> Result<(), StatusCode> {
+    if token_matches(&state.token, query.token.as_deref()) {
+        Ok(())
+    } else {
+        Err(StatusCode::UNAUTHORIZED)
+    }
+}
+
+async fn health_handler() -> impl IntoResponse {
+    (StatusCode::OK, "ok")
+}
+
+async fn ws_handler(
+    ws: WebSocketUpgrade,
+    Query(query): Query<TokenQuery>,
+    State(state): State<OverlayState>,
+) -> Response {
+    if let Err(code) = authorize(&state, &query) {
+        return code.into_response();
+    }
+    ws.on_upgrade(move |socket| handle_ws_client(socket, state))
+}
+
+async fn handle_ws_client(socket: WebSocket, state: OverlayState) {
+    let (mut sender, mut receiver) = socket.split();
+    let hello = {
+        let overlays = state.overlays_cfg.read().await.clone();
+        let labels = state.labels.read().await.clone();
+        let now_playing = state.now_playing.read().await.clone();
+        HelloSnapshot {
+            msg_type: "hello",
+            alerts_paused: overlays.alerts_paused,
+            overlays,
+            labels,
+            now_playing,
+        }
+    };
+
+    if let Ok(text) = serde_json::to_string(&hello) {
+        if sender.send(Message::Text(text.into())).await.is_err() {
+            return;
+        }
+    }
+
+    let mut rx = state.tx.subscribe();
+    let mut ping_interval = tokio::time::interval(std::time::Duration::from_secs(25));
+
+    loop {
+        tokio::select! {
+            _ = ping_interval.tick() => {
+                if sender.send(Message::Ping(Vec::new().into())).await.is_err() {
+                    break;
+                }
+            }
+            msg = rx.recv() => {
+                match msg {
+                    Ok(text) => {
+                        if sender.send(Message::Text(text.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+            incoming = receiver.next() => {
+                match incoming {
+                    Some(Ok(Message::Close(_))) | None => break,
+                    Some(Ok(Message::Ping(data))) => {
+                        if sender.send(Message::Pong(data)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(Err(_)) => break,
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+async fn serve_alerts_html(
+    Query(query): Query<TokenQuery>,
+    State(state): State<OverlayState>,
+) -> Response {
+    serve_overlay_page(&state, &query, "alerts.html").await
+}
+
+async fn serve_chat_html(
+    Query(query): Query<TokenQuery>,
+    State(state): State<OverlayState>,
+) -> Response {
+    serve_overlay_page(&state, &query, "chat.html").await
+}
+
+async fn serve_goals_html(
+    Query(query): Query<TokenQuery>,
+    State(state): State<OverlayState>,
+) -> Response {
+    serve_overlay_page(&state, &query, "goals.html").await
+}
+
+async fn serve_labels_html(
+    Query(query): Query<TokenQuery>,
+    State(state): State<OverlayState>,
+) -> Response {
+    serve_overlay_page(&state, &query, "labels.html").await
+}
+
+async fn serve_nowplaying_html(
+    Query(query): Query<TokenQuery>,
+    State(state): State<OverlayState>,
+) -> Response {
+    serve_overlay_page(&state, &query, "nowplaying.html").await
+}
+
+async fn serve_overlay_page(
+    state: &OverlayState,
+    query: &TokenQuery,
+    filename: &str,
+) -> Response {
+    if let Err(code) = authorize(state, query) {
+        return code.into_response();
+    }
+    let path = state.overlays_dir.join(filename);
+    match tokio::fs::read_to_string(&path).await {
+        Ok(html) => Html(html).into_response(),
+        Err(_) => (StatusCode::NOT_FOUND, "overlay not found").into_response(),
+    }
+}
+
+async fn serve_overlay_asset(
+    AxumPath(file): AxumPath<String>,
+    Query(query): Query<TokenQuery>,
+    State(state): State<OverlayState>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(code) = authorize(&state, &query) {
+        return code.into_response();
+    }
+    let Some(path) = safe_child(&state.overlays_dir, &file) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    serve_file_with_range(&path, &headers).await
+}
+
+async fn serve_sound_file(
+    AxumPath(file): AxumPath<String>,
+    Query(query): Query<TokenQuery>,
+    State(state): State<OverlayState>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(code) = authorize(&state, &query) {
+        return code.into_response();
+    }
+    let Some(path) = safe_child(&state.sounds_dir, &file) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    serve_file_with_range(&path, &headers).await
+}
+
+async fn serve_media_file(
+    AxumPath(file): AxumPath<String>,
+    Query(query): Query<TokenQuery>,
+    State(state): State<OverlayState>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(code) = authorize(&state, &query) {
+        return code.into_response();
+    }
+    let Some(path) = safe_child(&state.media_dir, &file) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    serve_file_with_range(&path, &headers).await
+}
+
+async fn serve_tts_audio(
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<TokenQuery>,
+    State(state): State<OverlayState>,
+) -> Response {
+    if let Err(code) = authorize(&state, &query) {
+        return code.into_response();
+    }
+    let bytes = {
+        let guard = state.tts_audio.read().await;
+        guard.get(&id).map(|slice| slice.to_vec())
+    };
+    match bytes {
+        Some(data) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "audio/mpeg"),
+                (header::CACHE_CONTROL, "no-store"),
+            ],
+            data,
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn serve_music_cover(
+    Query(query): Query<TokenQuery>,
+    State(state): State<OverlayState>,
+) -> Response {
+    if let Err(code) = authorize(&state, &query) {
+        return code.into_response();
+    }
+    let cover = state.cover_bytes.read().await.clone();
+    match cover {
+        Some((mime, bytes)) => (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, mime.as_str()),
+                (header::CACHE_CONTROL, "no-store"),
+            ],
+            bytes,
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+fn safe_child(root: &Path, requested: &str) -> Option<PathBuf> {
+    let file_name = Path::new(requested).file_name()?;
+    let candidate = root.join(file_name);
+    if candidate.starts_with(root) {
+        Some(candidate)
+    } else {
+        None
+    }
+}
+
+fn mime_for_path(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("html") => "text/html; charset=utf-8",
+        Some("js") => "text/javascript; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("json") => "application/json; charset=utf-8",
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        Some("mp3") => "audio/mpeg",
+        Some("wav") => "audio/wav",
+        Some("ogg") => "audio/ogg",
+        Some("m4a") => "audio/mp4",
+        Some("webm") => "video/webm",
+        Some("mp4") => "video/mp4",
+        _ => "application/octet-stream",
+    }
+}
+
+async fn serve_file_with_range(path: &Path, headers: &HeaderMap) -> Response {
+    let Ok(mut file) = tokio::fs::File::open(path).await else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let Ok(meta) = file.metadata().await else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let total = meta.len();
+    let content_type = mime_for_path(path);
+
+    if let Some(range_val) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
+        if let Some((start, end)) = parse_byte_range(range_val, total) {
+            let len = end - start + 1;
+            if file.seek(std::io::SeekFrom::Start(start)).await.is_err() {
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            }
+            let mut buf = vec![0u8; len as usize];
+            if file.read_exact(&mut buf).await.is_err() {
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            }
+            return Response::builder()
+                .status(StatusCode::PARTIAL_CONTENT)
+                .header(header::CONTENT_TYPE, content_type)
+                .header(header::ACCEPT_RANGES, "bytes")
+                .header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{total}"))
+                .header(header::CONTENT_LENGTH, len.to_string())
+                .body(Body::from(buf))
+                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+        }
+        return Response::builder()
+            .status(StatusCode::RANGE_NOT_SATISFIABLE)
+            .header(header::CONTENT_RANGE, format!("bytes */{total}"))
+            .body(Body::empty())
+            .unwrap_or_else(|_| StatusCode::RANGE_NOT_SATISFIABLE.into_response());
+    }
+
+    let mut buf = Vec::with_capacity(total as usize);
+    if file.read_to_end(&mut buf).await.is_err() {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CONTENT_LENGTH, total.to_string())
+        .body(Body::from(buf))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+fn parse_byte_range(header_value: &str, total: u64) -> Option<(u64, u64)> {
+    let spec = header_value.strip_prefix("bytes=")?.trim();
+    let (start_str, end_str) = spec.split_once('-')?;
+    if total == 0 {
+        return None;
+    }
+    if start_str.is_empty() {
+        let suffix: u64 = end_str.parse().ok()?;
+        if suffix == 0 {
+            return None;
+        }
+        let start = total.saturating_sub(suffix);
+        return Some((start, total - 1));
+    }
+    let start: u64 = start_str.parse().ok()?;
+    let end = if end_str.is_empty() {
+        total - 1
+    } else {
+        end_str.parse::<u64>().ok()?.min(total - 1)
+    };
+    (start < total && start <= end).then_some((start, end))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    fn test_state(root: &Path) -> OverlayState {
+        let (tx, _) = broadcast::channel(16);
+        OverlayState {
+            token: String::from("secret_token_123456"),
+            overlays_dir: root.join("overlays"),
+            sounds_dir: root.join("sounds"),
+            media_dir: root.join("media"),
+            tx,
+            overlays_cfg: Arc::new(RwLock::new(OverlaysConfig::default())),
+            labels: Arc::new(RwLock::new(LabelSnapshot::default())),
+            now_playing: Arc::new(RwLock::new(NowPlayingState::default())),
+            cover_bytes: Arc::new(RwLock::new(None)),
+            tts_audio: Arc::new(RwLock::new(TtsAudioStore::default())),
+        }
+    }
+
+    #[tokio::test]
+    async fn overlay_routes_require_matching_token() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("overlays")).expect("dir");
+        std::fs::write(dir.path().join("overlays/alerts.html"), "<h1>ok</h1>").expect("write");
+
+        let app = build_router(test_state(dir.path()));
+
+        let denied = app
+            .clone()
+            .oneshot(Request::get("/alerts").body(Body::empty()).expect("req"))
+            .await
+            .expect("resp");
+        assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+
+        let allowed = app
+            .oneshot(
+                Request::get("/alerts?token=secret_token_123456")
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(allowed.status(), StatusCode::OK);
+    }
+
+    #[test]
+    fn parse_byte_range_handles_open_and_bounded_ranges() {
+        assert_eq!(parse_byte_range("bytes=0-3", 10), Some((0, 3)));
+        assert_eq!(parse_byte_range("bytes=5-", 10), Some((5, 9)));
+        assert_eq!(parse_byte_range("bytes=-2", 10), Some((8, 9)));
+        assert_eq!(parse_byte_range("bytes=12-15", 10), None);
+    }
+}

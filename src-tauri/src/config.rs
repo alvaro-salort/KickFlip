@@ -1,0 +1,766 @@
+use crate::error::{AppError, AppResult};
+use crate::events::{ChatRole, EventKind};
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use tokio::sync::RwLock;
+
+pub const CONFIG_SCHEMA_VERSION: u32 = 1;
+pub const DEFAULT_OVERLAY_PORT: u16 = 3877;
+pub const DEFAULT_PUSHER_KEY: &str = "32cbd69e4b950bf97679";
+pub const DEFAULT_PUSHER_CLUSTER: &str = "us2";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum AlertAnimation {
+    #[default]
+    SlideKick,
+    PopSticker,
+    GlitchFlip,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AlertRule {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub event_kind: EventKind,
+    pub min_amount: u64,
+    pub reward_match: String,
+    pub title_template: String,
+    pub subtitle_template: String,
+    pub sound_id: String,
+    pub media_file: String,
+    pub volume: f32,
+    pub duration_ms: u64,
+    pub cooldown_seconds: u64,
+    pub animation: AlertAnimation,
+    pub accent_color: String,
+    pub speak_tts: bool,
+    pub order: u32,
+}
+
+impl Default for AlertRule {
+    fn default() -> Self {
+        Self {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: String::from("Nueva alerta"),
+            enabled: true,
+            event_kind: EventKind::Follow,
+            min_amount: 0,
+            reward_match: String::new(),
+            title_template: String::from("{user}"),
+            subtitle_template: String::new(),
+            sound_id: String::from("builtin:kick-pop"),
+            media_file: String::new(),
+            volume: 0.85,
+            duration_ms: 4500,
+            cooldown_seconds: 2,
+            animation: AlertAnimation::SlideKick,
+            accent_color: String::from("#53FC18"),
+            speak_tts: false,
+            order: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum TtsProvider {
+    #[default]
+    EdgeNeural,
+    FishAudio,
+    WebSpeech,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum TtsTriggerMode {
+    CommandOnly,
+    #[default]
+    AllChat,
+    KicksMin,
+    RewardMatch,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum TtsAudioOutput {
+    #[default]
+    OverlayAndApp,
+    OverlayOnly,
+    AppOnly,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TtsConfig {
+    pub enabled: bool,
+    pub provider: TtsProvider,
+    pub edge_voice_id: String,
+    pub fish_api_key: String,
+    pub fish_voice_id: String,
+    pub fish_model: String,
+    pub trigger_mode: TtsTriggerMode,
+    pub command_prefix: String,
+    pub min_kicks: u64,
+    pub reward_match: String,
+    pub min_role: ChatRole,
+    pub read_username: bool,
+    pub anti_spam: bool,
+    pub max_chars: usize,
+    pub max_queue_size: usize,
+    pub speed: f32,
+    pub pitch: i32,
+    pub volume: f32,
+    pub output_target: TtsAudioOutput,
+}
+
+impl Default for TtsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            provider: TtsProvider::EdgeNeural,
+            edge_voice_id: String::from("es-AR-TomasNeural"),
+            fish_api_key: String::new(),
+            fish_voice_id: String::from("47d00a02c75f47b7877fe925ab66b5f2"),
+            fish_model: String::from("s2.1-pro-free"),
+            trigger_mode: TtsTriggerMode::AllChat,
+            command_prefix: String::from("!tts"),
+            min_kicks: 100,
+            reward_match: String::new(),
+            min_role: ChatRole::Everyone,
+            read_username: false,
+            anti_spam: true,
+            max_chars: 180,
+            max_queue_size: 8,
+            speed: 1.0,
+            pitch: 0,
+            volume: 0.9,
+            output_target: TtsAudioOutput::OverlayAndApp,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ChatCommand {
+    pub id: String,
+    pub trigger: String,
+    pub aliases: Vec<String>,
+    pub response: String,
+    pub enabled: bool,
+    pub min_role: ChatRole,
+    pub global_cooldown_secs: u64,
+    pub user_cooldown_secs: u64,
+    pub counter: u64,
+}
+
+impl Default for ChatCommand {
+    fn default() -> Self {
+        Self {
+            id: uuid::Uuid::new_v4().to_string(),
+            trigger: String::from("!hola"),
+            aliases: Vec::new(),
+            response: String::from("¡Qué onda $(user)! Bienvenido al stream de $(channel)."),
+            enabled: true,
+            min_role: ChatRole::Everyone,
+            global_cooldown_secs: 3,
+            user_cooldown_secs: 8,
+            counter: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ChatTimer {
+    pub id: String,
+    pub name: String,
+    pub message: String,
+    pub enabled: bool,
+    pub interval_minutes: u64,
+    pub min_chat_lines: u32,
+}
+
+impl Default for ChatTimer {
+    fn default() -> Self {
+        Self {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: String::from("Redes sociales"),
+            message: String::from("¡Seguime en Kick y sumate al Discord del canal!"),
+            enabled: false,
+            interval_minutes: 15,
+            min_chat_lines: 5,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ChatbotConfig {
+    pub enabled: bool,
+    pub commands: Vec<ChatCommand>,
+    pub timers: Vec<ChatTimer>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum ModActionKind {
+    #[default]
+    Delete,
+    Timeout,
+    Ban,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AutoModRuleConfig {
+    pub enabled: bool,
+    pub action: ModActionKind,
+    pub timeout_seconds: u64,
+}
+
+impl Default for AutoModRuleConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            action: ModActionKind::Delete,
+            timeout_seconds: 300,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AutoModConfig {
+    pub enabled: bool,
+    pub exempt_role: ChatRole,
+    pub banned_words_rule: AutoModRuleConfig,
+    pub banned_words: Vec<String>,
+    pub anti_links_rule: AutoModRuleConfig,
+    pub allowed_domains: Vec<String>,
+    pub anti_caps_rule: AutoModRuleConfig,
+    pub caps_min_length: usize,
+    pub caps_max_percent: u8,
+    pub anti_spam_rule: AutoModRuleConfig,
+    pub max_repeated_chars: usize,
+    pub max_symbols: usize,
+}
+
+impl Default for AutoModConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            exempt_role: ChatRole::Moderator,
+            banned_words_rule: AutoModRuleConfig {
+                enabled: true,
+                action: ModActionKind::Timeout,
+                timeout_seconds: 300,
+            },
+            banned_words: Vec::new(),
+            anti_links_rule: AutoModRuleConfig {
+                enabled: false,
+                action: ModActionKind::Delete,
+                timeout_seconds: 120,
+            },
+            allowed_domains: vec![String::from("kick.com"), String::from("clips.kick.com")],
+            anti_caps_rule: AutoModRuleConfig {
+                enabled: false,
+                action: ModActionKind::Delete,
+                timeout_seconds: 60,
+            },
+            caps_min_length: 14,
+            caps_max_percent: 75,
+            anti_spam_rule: AutoModRuleConfig {
+                enabled: false,
+                action: ModActionKind::Delete,
+                timeout_seconds: 60,
+            },
+            max_repeated_chars: 8,
+            max_symbols: 15,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct GoalConfig {
+    pub title: String,
+    pub current: u64,
+    pub target: u64,
+    pub accent_color: String,
+}
+
+impl Default for GoalConfig {
+    fn default() -> Self {
+        Self {
+            title: String::from("Meta"),
+            current: 0,
+            target: 100,
+            accent_color: String::from("#53FC18"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OverlaysConfig {
+    pub chat_theme: String,
+    pub chat_font_size: u8,
+    pub chat_max_messages: usize,
+    pub chat_fade_seconds: u64,
+    pub alerts_paused: bool,
+    pub goals: HashMap<String, GoalConfig>,
+}
+
+impl Default for OverlaysConfig {
+    fn default() -> Self {
+        let mut goals = HashMap::new();
+        goals.insert(
+            String::from("followers"),
+            GoalConfig {
+                title: String::from("Meta de Followers"),
+                current: 0,
+                target: 100,
+                accent_color: String::from("#53FC18"),
+            },
+        );
+        goals.insert(
+            String::from("subs"),
+            GoalConfig {
+                title: String::from("Meta de Subs"),
+                current: 0,
+                target: 25,
+                accent_color: String::from("#00E5FF"),
+            },
+        );
+        goals.insert(
+            String::from("kicks"),
+            GoalConfig {
+                title: String::from("Meta de Kicks"),
+                current: 0,
+                target: 5000,
+                accent_color: String::from("#FFB800"),
+            },
+        );
+        Self {
+            chat_theme: String::from("street"),
+            chat_font_size: 16,
+            chat_max_messages: 25,
+            chat_fade_seconds: 0,
+            alerts_paused: false,
+            goals,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MusicConfig {
+    pub smtc_enabled: bool,
+    pub smtc_source_filter: String,
+    pub requests_enabled: bool,
+    pub request_command: String,
+    pub reward_match: String,
+    pub min_role: ChatRole,
+    pub max_duration_seconds: u64,
+    pub max_queue_size: usize,
+    pub max_per_user: usize,
+    pub skip_votes_required: u32,
+    pub blocked_terms: Vec<String>,
+    pub volume: u8,
+}
+
+impl Default for MusicConfig {
+    fn default() -> Self {
+        Self {
+            smtc_enabled: false,
+            smtc_source_filter: String::new(),
+            requests_enabled: false,
+            request_command: String::from("!sr"),
+            reward_match: String::new(),
+            min_role: ChatRole::Everyone,
+            max_duration_seconds: 360,
+            max_queue_size: 20,
+            max_per_user: 3,
+            skip_votes_required: 3,
+            blocked_terms: Vec::new(),
+            volume: 65,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AppConfig {
+    pub schema_version: u32,
+    pub language: String,
+    pub channel_slug: String,
+    pub overlay_port: u16,
+    pub overlay_token: String,
+    pub write_label_files: bool,
+    pub pusher_key: String,
+    pub pusher_cluster: String,
+    pub alerts: Vec<AlertRule>,
+    pub tts: TtsConfig,
+    pub chatbot: ChatbotConfig,
+    pub automod: AutoModConfig,
+    pub overlays: OverlaysConfig,
+    pub music: MusicConfig,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            schema_version: CONFIG_SCHEMA_VERSION,
+            language: String::from("es"),
+            channel_slug: String::new(),
+            overlay_port: DEFAULT_OVERLAY_PORT,
+            overlay_token: generate_token(),
+            write_label_files: true,
+            pusher_key: String::from(DEFAULT_PUSHER_KEY),
+            pusher_cluster: String::from(DEFAULT_PUSHER_CLUSTER),
+            alerts: default_alert_rules(),
+            tts: TtsConfig::default(),
+            chatbot: ChatbotConfig {
+                enabled: true,
+                commands: default_commands(),
+                timers: vec![ChatTimer::default()],
+            },
+            automod: AutoModConfig::default(),
+            overlays: OverlaysConfig::default(),
+            music: MusicConfig::default(),
+        }
+    }
+}
+
+fn generate_token() -> String {
+    let mut bytes = [0u8; 24];
+    rand::thread_rng().fill_bytes(&mut bytes);
+    hex::encode(bytes)
+}
+
+fn default_alert_rules() -> Vec<AlertRule> {
+    vec![
+        AlertRule {
+            id: String::from("rule_follow"),
+            name: String::from("Nuevo Follow"),
+            event_kind: EventKind::Follow,
+            title_template: String::from("{user} se sumó al crew"),
+            subtitle_template: String::from("Nuevo seguidor en Kick"),
+            sound_id: String::from("builtin:kick-pop"),
+            accent_color: String::from("#53FC18"),
+            order: 1,
+            ..Default::default()
+        },
+        AlertRule {
+            id: String::from("rule_sub"),
+            name: String::from("Suscripción"),
+            event_kind: EventKind::Sub,
+            title_template: String::from("{user} se suscribió"),
+            subtitle_template: String::from("{months} mes(es) en el canal"),
+            sound_id: String::from("builtin:sub-fanfare"),
+            animation: AlertAnimation::PopSticker,
+            accent_color: String::from("#00E5FF"),
+            order: 2,
+            ..Default::default()
+        },
+        AlertRule {
+            id: String::from("rule_giftsub"),
+            name: String::from("Subs regaladas"),
+            event_kind: EventKind::GiftSub,
+            min_amount: 1,
+            title_template: String::from("{user} regaló {amount} sub(s)"),
+            subtitle_template: String::from("¡Aguante la comunidad!"),
+            sound_id: String::from("builtin:skate-grind"),
+            animation: AlertAnimation::GlitchFlip,
+            accent_color: String::from("#53FC18"),
+            order: 3,
+            ..Default::default()
+        },
+        AlertRule {
+            id: String::from("rule_kicks"),
+            name: String::from("Kicks recibidos"),
+            event_kind: EventKind::Kicks,
+            min_amount: 1,
+            title_template: String::from("{user} tiró {amount} Kicks"),
+            subtitle_template: String::from("{message}"),
+            sound_id: String::from("builtin:chime"),
+            animation: AlertAnimation::PopSticker,
+            accent_color: String::from("#FFB800"),
+            speak_tts: true,
+            order: 4,
+            ..Default::default()
+        },
+        AlertRule {
+            id: String::from("rule_raid"),
+            name: String::from("Raid / Host"),
+            event_kind: EventKind::Raid,
+            title_template: String::from("{user} cayó con raid"),
+            subtitle_template: String::from("{amount} personas entrando al skatepark"),
+            sound_id: String::from("builtin:airhorn"),
+            animation: AlertAnimation::GlitchFlip,
+            accent_color: String::from("#FF3D71"),
+            order: 5,
+            ..Default::default()
+        },
+        AlertRule {
+            id: String::from("rule_reward"),
+            name: String::from("Canje de Puntos"),
+            event_kind: EventKind::Reward,
+            reward_match: String::from("*"),
+            title_template: String::from("{user} canjeó {reward}"),
+            subtitle_template: String::from("{message}"),
+            sound_id: String::from("builtin:kick-pop"),
+            accent_color: String::from("#00E5FF"),
+            order: 6,
+            ..Default::default()
+        },
+    ]
+}
+
+fn default_commands() -> Vec<ChatCommand> {
+    vec![
+        ChatCommand {
+            id: String::from("cmd_hola"),
+            trigger: String::from("!hola"),
+            aliases: vec![String::from("!saludo")],
+            response: String::from("¡Qué onda $(user)! Bienvenido al stream de $(channel)."),
+            ..Default::default()
+        },
+        ChatCommand {
+            id: String::from("cmd_uptime"),
+            trigger: String::from("!uptime"),
+            aliases: vec![],
+            response: String::from("El stream lleva $(uptime) en vivo."),
+            ..Default::default()
+        },
+        ChatCommand {
+            id: String::from("cmd_song"),
+            trigger: String::from("!song"),
+            aliases: vec![String::from("!cancion")],
+            response: String::from("Sonando ahora: $(song)"),
+            ..Default::default()
+        },
+    ]
+}
+
+#[derive(Debug, Clone)]
+pub struct AppPaths {
+    pub root: PathBuf,
+    pub config_file: PathBuf,
+    pub sounds_dir: PathBuf,
+    pub media_dir: PathBuf,
+    pub tts_cache_dir: PathBuf,
+    pub labels_dir: PathBuf,
+    pub streamer_profile_dir: PathBuf,
+    pub bot_profile_dir: PathBuf,
+}
+
+impl AppPaths {
+    pub fn from_root(root: impl AsRef<Path>) -> AppResult<Self> {
+        let root = root.as_ref().to_path_buf();
+        let paths = Self {
+            config_file: root.join("config.json"),
+            sounds_dir: root.join("sounds"),
+            media_dir: root.join("media"),
+            tts_cache_dir: root.join("tts-cache"),
+            labels_dir: root.join("labels"),
+            streamer_profile_dir: root.join("profiles").join("streamer"),
+            bot_profile_dir: root.join("profiles").join("bot"),
+            root,
+        };
+        paths.ensure_dirs()?;
+        Ok(paths)
+    }
+
+    pub fn ensure_dirs(&self) -> AppResult<()> {
+        for dir in [
+            &self.root,
+            &self.sounds_dir,
+            &self.media_dir,
+            &self.tts_cache_dir,
+            &self.labels_dir,
+            &self.streamer_profile_dir,
+            &self.bot_profile_dir,
+        ] {
+            std::fs::create_dir_all(dir)?;
+        }
+        Ok(())
+    }
+}
+
+pub struct ConfigStore {
+    paths: AppPaths,
+    inner: RwLock<AppConfig>,
+}
+
+impl ConfigStore {
+    pub fn load(paths: AppPaths) -> AppResult<Self> {
+        let mut config = if paths.config_file.exists() {
+            let raw = std::fs::read_to_string(&paths.config_file)?;
+            serde_json::from_str::<AppConfig>(&raw)?
+        } else {
+            AppConfig::default()
+        };
+
+        normalize_config(&mut config);
+        write_config_atomic(&paths.config_file, &config)?;
+
+        Ok(Self {
+            paths,
+            inner: RwLock::new(config),
+        })
+    }
+
+    pub fn paths(&self) -> &AppPaths {
+        &self.paths
+    }
+
+    pub async fn snapshot(&self) -> AppConfig {
+        self.inner.read().await.clone()
+    }
+
+    pub async fn replace(&self, mut next: AppConfig) -> AppResult<AppConfig> {
+        normalize_config(&mut next);
+        let serialized = serde_json::to_string_pretty(&next)?;
+        let path = self.paths.config_file.clone();
+        tokio::task::spawn_blocking(move || write_bytes_atomic(&path, serialized.as_bytes()))
+            .await
+            .map_err(|err| AppError::Config(format!("failed to persist config: {err}")))??;
+
+        let mut guard = self.inner.write().await;
+        *guard = next.clone();
+        Ok(next)
+    }
+
+    pub async fn update<F>(&self, mutate: F) -> AppResult<AppConfig>
+    where
+        F: FnOnce(&mut AppConfig),
+    {
+        let mut draft = self.snapshot().await;
+        mutate(&mut draft);
+        self.replace(draft).await
+    }
+}
+
+fn normalize_config(config: &mut AppConfig) {
+    if config.schema_version == 0 {
+        config.schema_version = CONFIG_SCHEMA_VERSION;
+    }
+    if config.overlay_token.trim().len() < 16 {
+        config.overlay_token = generate_token();
+    }
+    if config.overlay_port == 0 {
+        config.overlay_port = DEFAULT_OVERLAY_PORT;
+    }
+    if config.pusher_key.trim().is_empty() {
+        config.pusher_key = String::from(DEFAULT_PUSHER_KEY);
+    }
+    if config.pusher_cluster.trim().is_empty() {
+        config.pusher_cluster = String::from(DEFAULT_PUSHER_CLUSTER);
+    }
+    config.channel_slug = sanitize_channel_slug(&config.channel_slug);
+    config.tts.max_chars = config.tts.max_chars.clamp(20, 500);
+    config.tts.max_queue_size = config.tts.max_queue_size.clamp(1, 25);
+    config.tts.speed = config.tts.speed.clamp(0.5, 2.0);
+    config.tts.pitch = config.tts.pitch.clamp(-50, 50);
+    config.tts.volume = config.tts.volume.clamp(0.0, 1.0);
+}
+
+pub fn sanitize_channel_slug(raw: &str) -> String {
+    let trimmed = raw
+        .trim()
+        .trim_start_matches("https://kick.com/")
+        .trim_start_matches("http://kick.com/")
+        .trim_start_matches("https://www.kick.com/")
+        .trim_start_matches('@');
+    trimmed
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric() || *ch == '_' || *ch == '-')
+        .take(64)
+        .collect::<String>()
+        .to_lowercase()
+}
+
+pub fn sanitize_asset_filename(original: &str) -> String {
+    let stem = Path::new(original)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("asset");
+    let cleaned: String = stem
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '.' || ch == '-' || ch == '_' {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if cleaned.is_empty() || cleaned.starts_with('.') {
+        format!("asset_{cleaned}")
+    } else {
+        cleaned
+    }
+}
+
+fn write_config_atomic(path: &Path, config: &AppConfig) -> AppResult<()> {
+    let json = serde_json::to_string_pretty(config)?;
+    write_bytes_atomic(path, json.as_bytes())
+}
+
+pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> AppResult<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4().simple()));
+    std::fs::write(&tmp, bytes)?;
+    if let Err(err) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(AppError::Io(err));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_channel_slug_extracts_clean_lowercase_handle() {
+        assert_eq!(
+            sanitize_channel_slug("https://kick.com/WestCOL?ref=1"),
+            "westcol"
+        );
+        assert_eq!(sanitize_channel_slug("  @Alvaro_99/about "), "alvaro_99");
+        assert_eq!(sanitize_channel_slug("invalid!$handle"), "invalidhandle");
+    }
+
+    #[tokio::test]
+    async fn config_store_creates_and_persists_atomically() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = AppPaths::from_root(dir.path()).expect("paths");
+        let store = ConfigStore::load(paths.clone()).expect("load");
+
+        let updated = store
+            .update(|cfg| {
+                cfg.channel_slug = String::from("https://kick.com/ElSpreen");
+                cfg.tts.max_chars = 999;
+            })
+            .await
+            .expect("update");
+
+        assert_eq!(updated.channel_slug, "elspreen");
+        assert_eq!(updated.tts.max_chars, 500);
+
+        let reloaded = ConfigStore::load(paths).expect("reload");
+        assert_eq!(reloaded.snapshot().await.channel_slug, "elspreen");
+    }
+}

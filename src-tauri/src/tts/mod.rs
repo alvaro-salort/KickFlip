@@ -1,0 +1,417 @@
+pub mod cache;
+pub mod edge_tts;
+pub mod fish_audio;
+
+use crate::alerts::reward_matches;
+use crate::config::{TtsAudioOutput, TtsConfig, TtsProvider, TtsTriggerMode};
+use crate::events::{EventKind, KickEvent};
+use cache::TtsAudioCache;
+use chrono::{DateTime, Utc};
+use edge_tts::{curated_edge_voices, EdgeTtsClient};
+use fish_audio::{FishAudioClient, VoiceInfo};
+use regex::Regex;
+use serde::Serialize;
+use std::collections::{HashSet, VecDeque};
+use std::path::PathBuf;
+use std::sync::OnceLock;
+use tokio::sync::Mutex;
+
+const MAX_SEEN_IDS: usize = 2000;
+const STALE_CHAT_SECS: i64 = 20;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TtsQueueItem {
+    pub id: String,
+    pub msg_id: String,
+    pub username: String,
+    pub text: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TtsPlayPayload {
+    pub id: String,
+    pub text: String,
+    pub username: String,
+    pub audio_url: String,
+    pub use_web_speech: bool,
+    pub volume: f32,
+    pub speed: f32,
+    pub target: TtsAudioOutput,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TtsStatus {
+    pub muted: bool,
+    pub queue: Vec<TtsQueueItem>,
+}
+
+pub struct TtsQueue {
+    cache: TtsAudioCache,
+    fish: FishAudioClient,
+    edge: EdgeTtsClient,
+    items: Mutex<VecDeque<TtsQueueItem>>,
+    seen: Mutex<VecDeque<String>>,
+    seen_set: Mutex<HashSet<String>>,
+    muted: Mutex<bool>,
+}
+
+impl TtsQueue {
+    pub fn new(cache_dir: PathBuf) -> Self {
+        Self {
+            cache: TtsAudioCache::new(cache_dir),
+            fish: FishAudioClient::new(),
+            edge: EdgeTtsClient::new(),
+            items: Mutex::new(VecDeque::new()),
+            seen: Mutex::new(VecDeque::new()),
+            seen_set: Mutex::new(HashSet::new()),
+            muted: Mutex::new(false),
+        }
+    }
+
+    pub fn fish_client(&self) -> &FishAudioClient {
+        &self.fish
+    }
+
+    pub async fn clear_cache(&self) {
+        self.cache.clear().await;
+    }
+
+    pub async fn list_voices(
+        &self,
+        provider: TtsProvider,
+        api_key: &str,
+        query: &str,
+        language: &str,
+    ) -> Vec<VoiceInfo> {
+        match provider {
+            TtsProvider::EdgeNeural => {
+                let q = query.trim().to_ascii_lowercase();
+                let lang = language.trim().to_ascii_lowercase();
+                curated_edge_voices()
+                    .into_iter()
+                    .filter(|v| {
+                        (q.is_empty()
+                            || v.name.to_ascii_lowercase().contains(&q)
+                            || v.id.to_ascii_lowercase().contains(&q))
+                            && (lang.is_empty()
+                                || v.languages.iter().any(|l| l.eq_ignore_ascii_case(&lang)))
+                    })
+                    .collect()
+            }
+            TtsProvider::FishAudio => {
+                // shortcut: Fish Audio pinned to Spanish ("es") until multi-language UI & localized test phrases are added
+                let effective_lang = if language.trim().is_empty() {
+                    "es"
+                } else {
+                    language
+                };
+                self.fish.search_voices(api_key, query, effective_lang).await
+            }
+            TtsProvider::WebSpeech => vec![VoiceInfo {
+                id: String::from("system-default"),
+                provider: String::from("webSpeech"),
+                name: String::from("Voz predeterminada de Windows"),
+                category: String::from("system"),
+                languages: vec![String::from("es")],
+                description: String::from("Usa las voces locales del sistema operativo."),
+                sample_url: String::new(),
+            }],
+        }
+    }
+
+    pub async fn status(&self) -> TtsStatus {
+        let muted = *self.muted.lock().await;
+        let queue = self.items.lock().await.iter().cloned().collect();
+        TtsStatus { muted, queue }
+    }
+
+    pub async fn set_muted(&self, muted: bool) -> TtsStatus {
+        *self.muted.lock().await = muted;
+        self.status().await
+    }
+
+    pub async fn clear_queue(&self) -> TtsStatus {
+        self.items.lock().await.clear();
+        self.status().await
+    }
+
+    pub async fn enqueue_from_event(&self, event: &KickEvent, cfg: &TtsConfig) -> Option<TtsQueueItem> {
+        if !cfg.enabled || *self.muted.lock().await {
+            return None;
+        }
+        let raw_text = extract_trigger_text(event, cfg)?;
+        if !event.test && !self.mark_seen(&event.id).await {
+            return None;
+        }
+
+        let clean = filter_tts_text(&raw_text, cfg.anti_spam, cfg.max_chars);
+        if clean.is_empty() {
+            return None;
+        }
+        let spoken = if cfg.read_username && !event.user.display_name.is_empty() {
+            format!("{}: {}", event.user.display_name, clean)
+        } else {
+            clean
+        };
+
+        let item = TtsQueueItem {
+            id: uuid::Uuid::new_v4().to_string(),
+            msg_id: event.id.clone(),
+            username: event.user.display_name.clone(),
+            text: spoken,
+            created_at: Utc::now(),
+        };
+
+        let mut q = self.items.lock().await;
+        while q.len() >= cfg.max_queue_size.max(1) {
+            q.pop_front();
+        }
+        q.push_back(item.clone());
+        Some(item)
+    }
+
+    pub async fn pop_next_fresh(&self) -> Option<TtsQueueItem> {
+        let mut q = self.items.lock().await;
+        while let Some(item) = q.pop_front() {
+            let age = (Utc::now() - item.created_at).num_seconds();
+            if age <= STALE_CHAT_SECS {
+                return Some(item);
+            }
+        }
+        None
+    }
+
+    pub async fn synthesize_item(
+        &self,
+        item: &TtsQueueItem,
+        cfg: &TtsConfig,
+    ) -> Result<Vec<u8>, String> {
+        let (provider_name, voice, model) = match cfg.provider {
+            TtsProvider::EdgeNeural => ("edge", cfg.edge_voice_id.as_str(), ""),
+            TtsProvider::FishAudio => ("fish", cfg.fish_voice_id.as_str(), cfg.fish_model.as_str()),
+            TtsProvider::WebSpeech => return Err(String::from("use_web_speech")),
+        };
+
+        let key = TtsAudioCache::build_key(
+            provider_name,
+            voice,
+            model,
+            cfg.speed,
+            cfg.pitch,
+            &item.text,
+        );
+        if let Some(hit) = self.cache.get(&key).await {
+            return Ok(hit);
+        }
+
+        let bytes = match cfg.provider {
+            TtsProvider::EdgeNeural => self
+                .edge
+                .synthesize(voice, cfg.speed, cfg.pitch, &item.text)
+                .await
+                .map_err(|e| e.to_string())?,
+            TtsProvider::FishAudio => self
+                .fish
+                .synthesize(&cfg.fish_api_key, voice, model, cfg.speed, &item.text)
+                .await
+                .map_err(|e| e.to_string())?,
+            TtsProvider::WebSpeech => unreachable!(),
+        };
+
+        self.cache.put(&key, &bytes).await;
+        Ok(bytes)
+    }
+
+    pub async fn enqueue_raw(&self, username: &str, text: &str, cfg: &TtsConfig) -> Option<TtsQueueItem> {
+        let clean = filter_tts_text(text, false, cfg.max_chars);
+        if clean.is_empty() {
+            return None;
+        }
+        let item = TtsQueueItem {
+            id: uuid::Uuid::new_v4().to_string(),
+            msg_id: String::new(),
+            username: username.to_string(),
+            text: clean,
+            created_at: Utc::now(),
+        };
+        self.items.lock().await.push_back(item.clone());
+        Some(item)
+    }
+
+    async fn mark_seen(&self, id: &str) -> bool {
+        if id.is_empty() {
+            return true;
+        }
+        let mut set = self.seen_set.lock().await;
+        if set.contains(id) {
+            return false;
+        }
+        let mut order = self.seen.lock().await;
+        while order.len() >= MAX_SEEN_IDS {
+            if let Some(oldest) = order.pop_front() {
+                set.remove(&oldest);
+            }
+        }
+        order.push_back(id.to_string());
+        set.insert(id.to_string());
+        true
+    }
+}
+
+pub fn extract_trigger_text(event: &KickEvent, cfg: &TtsConfig) -> Option<String> {
+    if event.test && !event.message.trim().is_empty() {
+        return Some(event.message.clone());
+    }
+    match cfg.trigger_mode {
+        TtsTriggerMode::AllChat => {
+            if event.kind == EventKind::Chat && event.user.has_at_least(cfg.min_role) {
+                Some(event.message.clone())
+            } else {
+                None
+            }
+        }
+        TtsTriggerMode::CommandOnly => {
+            if event.kind != EventKind::Chat || !event.user.has_at_least(cfg.min_role) {
+                return None;
+            }
+            let prefix = cfg.command_prefix.trim();
+            if prefix.is_empty() {
+                return None;
+            }
+            let trimmed = event.message.trim();
+            let lower = trimmed.to_ascii_lowercase();
+            let prefix_lower = prefix.to_ascii_lowercase();
+            if lower == prefix_lower {
+                return None;
+            }
+            let rest = trimmed.strip_prefix(&trimmed[..prefix.len()]).filter(|_| lower.starts_with(&prefix_lower))?;
+            if rest.chars().next().is_some_and(|c| c.is_whitespace()) {
+                Some(rest.trim().to_string())
+            } else {
+                None
+            }
+        }
+        TtsTriggerMode::KicksMin => {
+            if event.kind == EventKind::Kicks && event.amount >= cfg.min_kicks {
+                Some(event.message.clone())
+            } else {
+                None
+            }
+        }
+        TtsTriggerMode::RewardMatch => {
+            if event.kind == EventKind::Reward
+                && reward_matches(&cfg.reward_match, &event.reward_title, &event.reward_id)
+            {
+                Some(event.message.clone())
+            } else {
+                None
+            }
+        }
+    }
+}
+
+pub fn filter_tts_text(raw: &str, anti_spam: bool, max_chars: usize) -> String {
+    let mut text = strip_emotes_and_urls(raw);
+    if anti_spam {
+        let trimmed = text.trim();
+        if trimmed.starts_with('!') || trimmed.starts_with('/') || trimmed.starts_with('.') {
+            return String::new();
+        }
+        text = collapse_repeated_chars(&text);
+        if !text.chars().any(char::is_alphanumeric) {
+            return String::new();
+        }
+    }
+    let limit = max_chars.clamp(20, 500);
+    text.trim().chars().take(limit).collect()
+}
+
+fn strip_emotes_and_urls(raw: &str) -> String {
+    static EMOTE_RE: OnceLock<Regex> = OnceLock::new();
+    static URL_RE: OnceLock<Regex> = OnceLock::new();
+    let emote_re = EMOTE_RE.get_or_init(|| Regex::new(r"\[emote:\d+:[^\]]+\]").expect("emote regex"));
+    let url_re = URL_RE.get_or_init(|| Regex::new(r"https?://\S+").expect("url regex"));
+    let no_emotes = emote_re.replace_all(raw, "");
+    let no_urls = url_re.replace_all(&no_emotes, "");
+    no_urls.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn collapse_repeated_chars(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev: Option<char> = None;
+    let mut streak = 0u32;
+    for ch in raw.chars() {
+        if Some(ch) == prev {
+            streak += 1;
+            if streak <= 2 {
+                out.push(ch);
+            }
+        } else {
+            prev = Some(ch);
+            streak = 1;
+            out.push(ch);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::events::{ChatRole, ChatUser};
+
+    #[test]
+    fn filter_tts_text_strips_urls_emotes_and_spam_repeats() {
+        let cleaned = filter_tts_text(
+            "holaaaaaa [emote:12:Pog] mirá https://kick.com/algo",
+            true,
+            120,
+        );
+        assert_eq!(cleaned, "holaa mirá");
+        assert_eq!(filter_tts_text("!skip", true, 120), "");
+        assert_eq!(filter_tts_text("!!!!", true, 120), "");
+    }
+
+    #[tokio::test]
+    async fn command_trigger_extracts_tts_body_and_respects_role() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let queue = TtsQueue::new(dir.path().to_path_buf());
+        let cfg = TtsConfig {
+            trigger_mode: TtsTriggerMode::CommandOnly,
+            command_prefix: String::from("!tts"),
+            min_role: ChatRole::Subscriber,
+            read_username: false,
+            ..Default::default()
+        };
+
+        let non_sub = KickEvent {
+            kind: EventKind::Chat,
+            user: ChatUser {
+                username: String::from("pleb"),
+                roles: vec![ChatRole::Everyone],
+                ..Default::default()
+            },
+            message: String::from("!tts hola"),
+            ..Default::default()
+        };
+        assert!(queue.enqueue_from_event(&non_sub, &cfg).await.is_none());
+
+        let sub = KickEvent {
+            kind: EventKind::Chat,
+            user: ChatUser {
+                username: String::from("sub1"),
+                display_name: String::from("Sub1"),
+                roles: vec![ChatRole::Subscriber],
+                ..Default::default()
+            },
+            message: String::from("!tts aguante el skate"),
+            ..Default::default()
+        };
+        let queued = queue.enqueue_from_event(&sub, &cfg).await.expect("queued");
+        assert_eq!(queued.text, "aguante el skate");
+    }
+}
