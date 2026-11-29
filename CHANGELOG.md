@@ -1,5 +1,29 @@
 # Changelog
 
+## [1.2.0] - 2026-11-29
+
+### Agregado
+
+- **Autorización con la API oficial de Kick**: el login ahora se hace en tu navegador con OAuth 2.1 y PKCE, sin ventanas de Kick embebidas. Los tokens se renuevan solos y se guardan aparte de `config.json`, así que no terminan en los respaldos.
+- **Chat y borrado de mensajes por la API oficial**: con una cuenta autorizada, las respuestas del bot y los borrados salen por `api.kick.com` en vez de reutilizar una sesión web. La cuenta que autorizás (streamer o bot) es la que habla.
+- **Tarjeta "API oficial de Kick" en Ajustes**: muestra la cuenta autorizada y permite reautorizar o quitar el acceso.
+- **Política de seguridad de contenido (CSP)**: la ventana principal ahora tiene una política explícita; antes no tenía ninguna.
+
+### Corregido y mejorado
+
+- **El TTS leía las pruebas de alerta aunque la regla tuviera la voz apagada**: los eventos de prueba ignoraban el modo de disparo configurado. Ahora respetan tanto la regla como los ajustes globales.
+- **Audio doble al abrir la vista previa de un overlay**: "Abrir vista previa" cargaba el widget sin silenciar y competía con el browser source de OBS.
+- **El TTS podía trabarse 15 segundos por mensaje en OBS**: si fallaba la síntesis se intentaba Web Speech, que no existe en el navegador de OBS y nunca termina. Ahora se descarta el mensaje y se avisa en la app.
+- **Los mensajes borrados desaparecían del overlay pero no del feed de la app**.
+- **Overlays colgados tras cambiar de escena en OBS**: las conexiones muertas se cierran a los 75 segundos y el overlay se reconecta solo.
+- **Un pico de chat ya no puede desconectar el canal**: si la cola interna se satura se descarta el evento sobrante en vez de bloquear el socket.
+- **Sesión de Kick vencida**: en lugar de un `403` críptico, la app marca la sesión como caída y pide volver a iniciar sesión.
+- **El login de Kick ya no puede quedarse esperando 10 minutos**: el navegador abre una conexión previa al puerto de callback y la app se quedaba esperando ahí.
+- **Un segundo intento de autorización ya no reporta "puerto ocupado"**.
+- **El bot ya no se lee a sí mismo**: reconoce sus propios mensajes por la cuenta autorizada, no solo por el texto.
+- **El almacén de audio del TTS cubre la cola máxima** (guardaba 32 audios con una cola configurable de hasta 50).
+- **Superficie del servidor local reducida**: se quitó el CORS abierto y la webview de Kick ya no tiene permisos de ventana ni menú.
+
 ## [1.1.2] - 2026-11-29
 
 ### Corregido

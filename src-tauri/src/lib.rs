@@ -101,6 +101,9 @@ pub fn run() {
             open_kick_login,
             refresh_kick_session,
             logout_kick_session,
+            start_kick_oauth,
+            kick_oauth_status,
+            disconnect_kick_oauth,
             send_kick_chat,
             delete_kick_message,
             timeout_kick_user,
@@ -679,7 +682,15 @@ fn spawn_tts_worker(app: AppHandle, rt: &AppRuntime) {
                         }
                     }
                     Err(err) => {
-                        tracing::warn!(error = %err, "tts falling back to webspeech");
+                        tracing::warn!(error = %err, "tts synthesis failed");
+                        // Web Speech no existe en el browser source de OBS (CEF no trae motor de
+                        // voz): el overlay nunca recibe 'onend' y la cola se traba ~15s por ítem.
+                        // Si el destino es solo overlay, se descarta y se avisa en la UI.
+                        let _ = app.emit("kickflip:tts-error", serde_json::json!({ "message": err }));
+                        if matches!(cfg.output_target, config::TtsAudioOutput::OverlayOnly) {
+                            let _ = app.emit("kickflip:tts-status", &tts.status().await);
+                            continue;
+                        }
                         TtsPlayPayload {
                             id: item.id.clone(),
                             text: item.text.clone(),
@@ -1017,6 +1028,62 @@ async fn logout_kick_session(
     Ok(())
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KickOAuthStatus {
+    pub connected: bool,
+    pub expired: bool,
+    pub expires_at: u64,
+    pub user_name: String,
+}
+
+impl KickOAuthStatus {
+    fn from_tokens(tokens: Option<kick::oauth::KickTokens>) -> Self {
+        match tokens {
+            Some(t) if !t.access_token.is_empty() => Self {
+                connected: true,
+                expired: t.is_expired(),
+                expires_at: t.expires_at,
+                user_name: t.user_name,
+            },
+            _ => Self {
+                connected: false,
+                expired: false,
+                expires_at: 0,
+                user_name: String::new(),
+            },
+        }
+    }
+}
+
+#[tauri::command]
+async fn start_kick_oauth(
+    app: AppHandle,
+    state: State<'_, Arc<AppRuntime>>,
+) -> Result<KickOAuthStatus, String> {
+    let tokens = kick::oauth::login(&app, state.config_store.paths())
+        .await
+        .map_err(String::from)?;
+    state.kick.set_own_username(&tokens.user_name).await;
+    Ok(KickOAuthStatus::from_tokens(Some(tokens)))
+}
+
+#[tauri::command]
+async fn kick_oauth_status(state: State<'_, Arc<AppRuntime>>) -> Result<KickOAuthStatus, String> {
+    Ok(KickOAuthStatus::from_tokens(kick::oauth::load_tokens(
+        state.config_store.paths(),
+    )))
+}
+
+#[tauri::command]
+async fn disconnect_kick_oauth(
+    state: State<'_, Arc<AppRuntime>>,
+) -> Result<KickOAuthStatus, String> {
+    kick::oauth::clear_tokens(state.config_store.paths());
+    state.kick.set_own_username("").await;
+    Ok(KickOAuthStatus::from_tokens(None))
+}
+
 #[tauri::command]
 async fn send_kick_chat(
     app: AppHandle,
@@ -1040,7 +1107,24 @@ async fn delete_kick_message(
         .kick
         .delete_message(&app, &message_id)
         .await
-        .map_err(String::from)
+        .map_err(String::from)?;
+
+    // Sacarlo del feed y del overlay apenas Kick confirma, sin esperar el eco de
+    // Pusher. Cuando ese eco llegue repite la operación y no pasa nada.
+    state.recent_events.lock().await.retain(|e| e.id != message_id);
+    state.overlay.lock().await.broadcast_to(
+        "chat",
+        &serde_json::json!({ "type": "deleteMessage", "id": &message_id }),
+    );
+    let _ = app.emit(
+        "kickflip:event",
+        &KickEvent {
+            kind: EventKind::MessageDeleted,
+            target_id: message_id,
+            ..Default::default()
+        },
+    );
+    Ok(())
 }
 
 #[tauri::command]

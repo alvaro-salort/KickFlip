@@ -145,7 +145,11 @@ async fn run_single_connection(
                             }
                             if let Some(ev) = parse_kick_event(&env.event, &env.data) {
                                 if dedup.mark_seen(&ev.id) {
-                                    let _ = event_tx.send(ev).await;
+                                    // No bloquear el socket si el pipeline se traba: se pierde
+                                    // el evento, no la conexión (el timeout de pong la mataría).
+                                    if event_tx.try_send(ev).is_err() {
+                                        tracing::warn!("event pipeline full, dropping event");
+                                    }
                                 }
                             }
                         }

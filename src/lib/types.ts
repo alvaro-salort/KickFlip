@@ -71,6 +71,13 @@ export interface SessionStatus {
   username: string;
 }
 
+export interface KickOAuthStatus {
+  connected: boolean;
+  expired: boolean;
+  expiresAt: number;
+  userName: string;
+}
+
 export interface KickStatusSnapshot {
   state: ConnectionState;
   channelSlug: string;

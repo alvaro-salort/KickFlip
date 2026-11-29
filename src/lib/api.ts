@@ -3,6 +3,7 @@ import type {
   AppConfig,
   EventKind,
   KeyValidationResult,
+  KickOAuthStatus,
   KickStatusSnapshot,
   MusicSnapshot,
   SessionKind,
@@ -46,6 +47,9 @@ export const api = {
   refreshKickSession: (kind: SessionKind) =>
     call<SessionStatus>('refresh_kick_session', { kind }),
   logoutKickSession: (kind: SessionKind) => call<void>('logout_kick_session', { kind }),
+  startKickOAuth: () => call<KickOAuthStatus>('start_kick_oauth'),
+  kickOAuthStatus: () => call<KickOAuthStatus>('kick_oauth_status'),
+  disconnectKickOAuth: () => call<KickOAuthStatus>('disconnect_kick_oauth'),
   sendKickChat: (message: string) => call<void>('send_kick_chat', { message }),
   deleteKickMessage: (messageId: string) =>
     call<void>('delete_kick_message', { messageId }),

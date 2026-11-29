@@ -1,0 +1,4 @@
+# rust-lld en vez del link.exe de MSVC: ~4x más rápido linkeando (medido en este repo).
+# Va en la raíz para que lo encuentre cargo desde la raíz o desde src-tauri.
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld.exe"

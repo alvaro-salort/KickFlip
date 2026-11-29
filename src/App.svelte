@@ -396,7 +396,7 @@
         subscribe('kickflip:event', (payload) => {
           const ev = payload as KickEvent;
           if (ev.kind === 'messageDeleted') {
-            events = events.filter((item) => item.id !== ev.message);
+            events = events.filter((item) => item.id !== ev.targetId);
             return;
           }
           if (events.some((item) => item.id === ev.id)) return;
@@ -424,6 +424,10 @@
         }),
         subscribe('kickflip:tts-skip', () => {
           clearLocalTts();
+        }),
+        subscribe('kickflip:tts-error', (payload) => {
+          const msg = (payload as { message?: string })?.message;
+          notify(msg ? `TTS: ${msg}` : 'TTS: no se pudo generar la voz');
         }),
         subscribe('kickflip:music', (payload) => {
           music = payload as MusicSnapshot;

@@ -191,6 +191,11 @@
           </div>
         </div>
 
+        <p class="muted">
+          La prueba se ve y suena en el overlay de OBS. Si la escena está oculta o no hay un
+          browser source con esta URL, no vas a escuchar nada en la app.
+        </p>
+
         <div class="form-grid">
           <label class="switch field-full">
             <input type="checkbox" bind:checked={selectedRule.enabled} />

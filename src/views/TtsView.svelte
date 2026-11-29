@@ -265,9 +265,9 @@
                 <label class="field">
                   <span class="muted">Salida de audio</span>
                   <select class="select" bind:value={tts.outputTarget as TtsAudioOutput}>
-                    <option value="overlayAndApp">Overlay OBS y App</option>
                     <option value="overlayOnly">Solo Overlay OBS</option>
                     <option value="appOnly">Solo App local</option>
+                    <option value="overlayAndApp">Ambos (suena doble si OBS captura el audio de la PC)</option>
                   </select>
                 </label>
               </div>

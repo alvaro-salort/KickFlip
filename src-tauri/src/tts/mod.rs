@@ -287,9 +287,6 @@ impl TtsQueue {
 }
 
 pub fn extract_trigger_text(event: &KickEvent, cfg: &TtsConfig) -> Option<String> {
-    if event.test && !event.message.trim().is_empty() {
-        return Some(event.message.clone());
-    }
     match cfg.trigger_mode {
         TtsTriggerMode::AllChat => {
             if event.kind == EventKind::Chat && event.user.has_at_least(cfg.min_role) {
@@ -387,6 +384,39 @@ fn collapse_repeated_chars(raw: &str) -> String {
 mod tests {
     use super::*;
     use crate::events::{ChatRole, ChatUser};
+
+    #[test]
+    fn test_events_do_not_bypass_the_trigger_mode() {
+        let command_only = TtsConfig {
+            trigger_mode: TtsTriggerMode::CommandOnly,
+            command_prefix: String::from("!tts"),
+            ..Default::default()
+        };
+        let test_event = KickEvent {
+            kind: EventKind::Chat,
+            message: String::from("¡Buen kickflip en vivo!"),
+            test: true,
+            ..Default::default()
+        };
+        // Antes se leía igual: la prueba de alerta sonaba aunque la regla tuviera TTS apagado.
+        assert!(extract_trigger_text(&test_event, &command_only).is_none());
+
+        let kicks_min = TtsConfig {
+            trigger_mode: TtsTriggerMode::KicksMin,
+            min_kicks: 100,
+            ..Default::default()
+        };
+        assert!(extract_trigger_text(&test_event, &kicks_min).is_none());
+
+        let all_chat = TtsConfig {
+            trigger_mode: TtsTriggerMode::AllChat,
+            ..Default::default()
+        };
+        assert_eq!(
+            extract_trigger_text(&test_event, &all_chat).as_deref(),
+            Some("¡Buen kickflip en vivo!")
+        );
+    }
 
     #[test]
     fn filter_tts_text_strips_urls_emotes_and_spam_repeats() {

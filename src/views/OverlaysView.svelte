@@ -342,7 +342,7 @@
             type="button"
             class="btn btn-ghost"
             title={t('overlays.openPreview')}
-            onclick={() => openExternal(activeWidget.url)}
+            onclick={() => openExternal(`${activeWidget.url}&preview=1`)}
           >
             <NavIcon name="externalLink" size={16} />
             <span>{t('overlays.openPreview')}</span>

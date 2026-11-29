@@ -1,6 +1,6 @@
 [package]
 name = "kickflip"
-version = "1.1.2"
+version = "1.2.0"
 description = "App gratuita y abierta para streamers de Kick: alertas graffiti, voz TTS gratis, chatbot, automod y widgets locales para OBS."
 authors = ["Alvaro Salort"]
 license = "GPL-3.0-or-later"
@@ -11,7 +11,9 @@ edition = "2021"
 
 [lib]
 name = "kickflip_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# Solo escritorio: staticlib/cdylib son del template para mobile y triplican el codegen
+# (y el LTO) del crate en cada build. Restaurar los tres si algún día se agrega Android/iOS.
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -25,7 +27,6 @@ tokio = { version = "1", features = ["full"] }
 tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
 futures-util = "0.3"
 axum = { version = "0.8", features = ["ws"] }
-tower-http = { version = "0.6", features = ["cors"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "native-tls", "json", "stream"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -57,5 +58,7 @@ perf = "warn"
 
 [profile.release]
 lto = "thin"
-codegen-units = 1
+# 16 en vez de 1: el thin LTO ya hace la optimización cruzada y esto se paraleliza en el runner.
+# Si alguna vez el rendimiento importa más que los minutos de CI, volver a 1 y medir.
+codegen-units = 16
 strip = true

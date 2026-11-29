@@ -18,7 +18,11 @@ jobs:
   release-windows:
     name: Build Windows (NSIS + Portable)
     runs-on: windows-latest
-    timeout-minutes: 35
+    timeout-minutes: 60
+    env:
+      # El secreto de la app de Kick entra al binario en tiempo de compilación.
+      # Sin este secret, el login OAuth falla con un mensaje claro y el resto sigue andando.
+      KICK_CLIENT_SECRET: ${{ secrets.KICK_CLIENT_SECRET }}
 
     steps:
       - name: Checkout repository
@@ -39,15 +43,30 @@ jobs:
         uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          # Los builds de tag no escriben cache: el target ronda los 20 GB y GitHub da 10 GB por repo.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Verify version sync
+        shell: pwsh
+        run: |
+          $pkg = (Get-Content -Raw package.json | ConvertFrom-Json).version
+          $tauri = (Get-Content -Raw src-tauri/tauri.conf.json | ConvertFrom-Json).version
+          $cargoMatch = Select-String -Path src-tauri/Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
+          if (-not $cargoMatch) { throw "no encontré la versión en src-tauri/Cargo.toml" }
+          $cargo = $cargoMatch.Matches[0].Groups[1].Value
+          if ($pkg -ne $tauri -or $pkg -ne $cargo) {
+            throw "versiones desincronizadas: package.json=$pkg tauri.conf.json=$tauri Cargo.toml=$cargo"
+          }
+          Write-Output "Versión sincronizada: $pkg"
 
       - name: Run checks
         run: |
           npm run check
           npm test
-          cargo test --manifest-path src-tauri/Cargo.toml
+          cargo test --release --manifest-path src-tauri/Cargo.toml
 
       - name: Build Tauri NSIS installer
         env:

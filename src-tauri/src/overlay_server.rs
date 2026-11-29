@@ -14,14 +14,16 @@ use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, RwLock};
 use tokio::task::JoinHandle;
-use tower_http::cors::{Any, CorsLayer};
 
 const MAX_PORT_TRIES: u16 = 20;
-const MAX_TTS_AUDIO_ITEMS: usize = 32;
+// Tiene que superar el máximo de max_queue_size (50 en la UI de TTS) o los audios
+// se desalojan antes de que el overlay los pida y el TTS se pierde en silencio.
+const MAX_TTS_AUDIO_ITEMS: usize = 64;
 const WS_CHANNEL_CAP: usize = 256;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -257,11 +259,9 @@ impl Drop for OverlayServer {
 }
 
 pub fn build_router(state: OverlayState) -> Router {
-    let cors = CorsLayer::new()
-        .allow_origin(Any)
-        .allow_methods(Any)
-        .allow_headers(Any);
-
+    // Sin CORS: los overlays se sirven desde este mismo origen (OBS y el iframe
+    // de preview), así que nadie necesita acceso cross-origin. El token sigue
+    // siendo la autenticación.
     Router::new()
         .route("/health", get(health_handler))
         .route("/ws", get(ws_handler))
@@ -276,7 +276,6 @@ pub fn build_router(state: OverlayState) -> Router {
         .route("/media/{file}", get(serve_media_file))
         .route("/api/tts/{id}", get(serve_tts_audio))
         .route("/api/music/cover", get(serve_music_cover))
-        .layer(cors)
         .with_state(state)
 }
 
@@ -344,10 +343,16 @@ async fn handle_ws_client(socket: WebSocket, state: OverlayState, widget: Option
 
     let mut rx = state.tx.subscribe();
     let mut ping_interval = tokio::time::interval(std::time::Duration::from_secs(25));
+    let mut last_client_seen = Instant::now();
 
     loop {
         tokio::select! {
             _ = ping_interval.tick() => {
+                // OBS suspende el browser source de las escenas ocultas: sin señal del cliente
+                // en 75s la conexión está zombi. Al cerrarla, common.js reconecta y resincroniza.
+                if last_client_seen.elapsed() > Duration::from_secs(75) {
+                    break;
+                }
                 if sender.send(Message::Ping(Vec::new().into())).await.is_err() {
                     break;
                 }
@@ -392,10 +397,13 @@ async fn handle_ws_client(socket: WebSocket, state: OverlayState, widget: Option
                 match incoming {
                     Some(Ok(Message::Close(_))) | None => break,
                     Some(Ok(Message::Ping(data))) => {
+                        last_client_seen = Instant::now();
                         if sender.send(Message::Pong(data)).await.is_err() {
                             break;
                         }
                     }
+                    // Pong automático de tungstenite: es la única señal de vida real del cliente.
+                    Some(Ok(Message::Pong(_))) => last_client_seen = Instant::now(),
                     Some(Err(_)) => break,
                     _ => {}
                 }
@@ -765,6 +773,17 @@ mod tests {
             webp_ok.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()),
             Some("image/webp")
         );
+    }
+
+    #[test]
+    fn tts_audio_store_outlives_the_largest_configurable_queue() {
+        // maxQueueSize se puede configurar hasta 50 en la UI; el store no debe desalojar antes.
+        let mut store = TtsAudioStore::default();
+        for i in 0..50 {
+            store.insert(format!("id{i}"), vec![i as u8]);
+        }
+        assert!(store.get("id0").is_some());
+        assert!(store.get("id49").is_some());
     }
 
     #[test]

@@ -1,11 +1,12 @@
 <script lang="ts">
-  import { untrack } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { save as saveDialog } from '@tauri-apps/plugin-dialog';
   import NavIcon from '../components/NavIcon.svelte';
   import { api } from '../lib/api';
   import { t } from '../lib/i18n';
   import type {
     AppConfig,
+    KickOAuthStatus,
     KickStatusSnapshot,
     SessionKind,
     UpdateAvailableEvent,
@@ -38,6 +39,52 @@
   let checkingUpdate = $state(false);
   let installingUpdate = $state(false);
   let updateFound = $state<UpdateCheckResult | null>(null);
+  let oauth = $state<KickOAuthStatus>({
+    connected: false,
+    expired: false,
+    expiresAt: 0,
+    userName: ''
+  });
+  let oauthBusy = $state(false);
+
+  async function refreshOauth(): Promise<void> {
+    try {
+      oauth = await api.kickOAuthStatus();
+    } catch {
+      // Sin backend (dev web) no hay estado que mostrar.
+    }
+  }
+
+  onMount(() => {
+    void refreshOauth();
+  });
+
+  async function connectOauth(): Promise<void> {
+    if (oauthBusy) return;
+    oauthBusy = true;
+    onNotify('Terminá la autorización en el navegador…');
+    try {
+      oauth = await api.startKickOAuth();
+      onNotify(
+        oauth.connected
+          ? 'Cuenta autorizada con la API oficial de Kick'
+          : 'Kick no devolvió la autorización'
+      );
+    } catch (err) {
+      onNotify(String(err));
+    } finally {
+      oauthBusy = false;
+    }
+  }
+
+  async function disconnectOauth(): Promise<void> {
+    try {
+      oauth = await api.disconnectKickOAuth();
+      onNotify('Autorización de Kick eliminada');
+    } catch (err) {
+      onNotify(String(err));
+    }
+  }
   let updateNote = $state('');
 
   async function checkUpdate(): Promise<void> {
@@ -183,6 +230,34 @@
       <p class="muted">
         Conectar tu cuenta habilita responder comandos en chat, moderar mensajes y leer canjes. La cuenta bot opcional envía las respuestas con otro usuario.
       </p>
+
+      <div class="session-box">
+        <div>
+          <strong>API oficial de Kick</strong>
+          <div class="muted">
+            {#if oauth.connected && !oauth.expired}
+              Autorizado{oauth.userName ? ` como @${oauth.userName}` : ''} — se renueva solo
+            {:else if oauth.connected}
+              Autorización vencida, reconectá
+            {:else}
+              Recomendado: autorizá en el navegador, sin ventanas de login
+            {/if}
+          </div>
+        </div>
+        <div class="inline-row">
+          <button
+            type="button"
+            class="btn btn-secondary"
+            disabled={oauthBusy}
+            onclick={connectOauth}
+          >
+            {oauthBusy ? 'Esperando…' : oauth.connected ? 'Reautorizar' : 'Autorizar con Kick'}
+          </button>
+          {#if oauth.connected}
+            <button type="button" class="btn btn-danger" onclick={disconnectOauth}>Quitar</button>
+          {/if}
+        </div>
+      </div>
 
       <div class="session-box">
         <div>

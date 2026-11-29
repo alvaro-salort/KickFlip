@@ -1,6 +1,6 @@
 {
   "name": "kickflip",
-  "version": "1.1.2",
+  "version": "1.2.0",
   "description": "App gratuita y abierta para streamers de Kick: alertas animadas, voz TTS con Edge Neural y Fish Audio, chatbot, automoderación y widgets para OBS en tu PC.",
   "private": true,
   "type": "module",

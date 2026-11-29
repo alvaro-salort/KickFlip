@@ -1,3 +1,5 @@
+pub mod oauth;
+pub mod official;
 pub mod parser;
 pub mod pusher;
 
@@ -12,7 +14,7 @@ use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use tokio::sync::{mpsc, oneshot, Mutex, RwLock};
 use tokio::task::JoinHandle;
 
@@ -91,6 +93,8 @@ pub struct KickClient {
     pusher: Mutex<Option<PusherHandle>>,
     poll_task: Mutex<Option<JoinHandle<()>>>,
     state_forward_task: Mutex<Option<JoinHandle<()>>>,
+    /// Username de la cuenta OAuth autorizada (vacío si no hay OAuth).
+    own_username: RwLock<String>,
     pub pending_calls: Arc<PendingBridgeCalls>,
 }
 
@@ -103,6 +107,10 @@ impl KickClient {
             .build()
             .unwrap_or_default();
 
+        let own_username = oauth::load_tokens(&paths)
+            .map(|tokens| tokens.user_name)
+            .unwrap_or_default();
+
         Self {
             http,
             paths,
@@ -113,6 +121,7 @@ impl KickClient {
             pusher: Mutex::new(None),
             poll_task: Mutex::new(None),
             state_forward_task: Mutex::new(None),
+            own_username: RwLock::new(own_username),
             pending_calls: Arc::new(PendingBridgeCalls::default()),
         }
     }
@@ -138,23 +147,37 @@ impl KickClient {
     }
 
     pub async fn is_own_recent_message(&self, username: &str, message: &str) -> bool {
-        let snap = self.status.read().await;
-        let bot_user = snap.bot_session.logged_in.then(|| snap.bot_session.username.trim().to_ascii_lowercase());
-        let streamer_user = snap.streamer_session.logged_in.then(|| snap.streamer_session.username.trim().to_ascii_lowercase());
-        drop(snap);
-
         let sender = username.trim().to_ascii_lowercase();
-        if !sender.is_empty() && bot_user.as_deref() == Some(sender.as_str()) {
-            return true;
-        }
-        if !sender.is_empty() && streamer_user.as_deref() != Some(sender.as_str()) {
-            return false;
-        }
         let norm = message.trim().to_lowercase();
-        let now = Instant::now();
-        let mut guard = self.recent_sent.lock().await;
-        guard.retain(|(_, ts)| now.duration_since(*ts) <= Duration::from_secs(15));
-        guard.iter().any(|(m, _)| m == &norm)
+
+        // Primero el texto: es la única señal cuando la sesión es OAuth (no hay
+        // username de sesión guardado) y evita que el bot se responda a sí mismo.
+        let sent_matches = if norm.is_empty() {
+            false
+        } else {
+            let now = Instant::now();
+            let mut guard = self.recent_sent.lock().await;
+            guard.retain(|(_, ts)| now.duration_since(*ts) <= Duration::from_secs(15));
+            guard.iter().any(|(m, _)| m == &norm)
+        };
+
+        let bot_user = {
+            let snap = self.status.read().await;
+            snap.bot_session
+                .logged_in
+                .then(|| snap.bot_session.username.trim().to_ascii_lowercase())
+        };
+        let oauth_user = self.own_username.read().await.trim().to_ascii_lowercase();
+
+        let mut own_users: Vec<String> = Vec::with_capacity(2);
+        if let Some(bot) = bot_user {
+            own_users.push(bot);
+        }
+        if !oauth_user.is_empty() {
+            own_users.push(oauth_user);
+        }
+
+        message_is_own(sent_matches, &sender, &own_users)
     }
 
     pub async fn close_session_windows(&self, app: &AppHandle) {
@@ -167,6 +190,10 @@ impl KickClient {
 
     pub async fn status(&self) -> KickStatusSnapshot {
         self.status.read().await.clone()
+    }
+
+    pub async fn set_own_username(&self, name: &str) {
+        *self.own_username.write().await = name.to_string();
     }
 
     pub async fn set_session_status(&self, kind: SessionKind, session: SessionStatus) {
@@ -540,9 +567,19 @@ impl KickClient {
 
     pub async fn send_chat_message(&self, app: &AppHandle, message: &str) -> AppResult<()> {
         let snap = self.status().await;
-        if snap.chatroom_id == 0 {
+        if snap.chatroom_id == 0 || snap.channel_id == 0 {
             return Err(AppError::Kick(String::from("not connected to a chatroom")));
         }
+
+        // Con OAuth se manda por la API pública: sin webview, sin cookies, y la
+        // cuenta autorizada es la que habla (streamer o bot, indistinto).
+        if oauth::load_tokens(&self.paths).is_some() {
+            let token = oauth::valid_access_token(&self.paths).await?;
+            // Se registra antes de enviar: el eco de Pusher puede llegar primero.
+            self.record_sent_message(message).await;
+            return official::send_chat(&token, snap.channel_id, message).await;
+        }
+
         let kind = if snap.bot_session.logged_in {
             SessionKind::Bot
         } else if snap.streamer_session.logged_in {
@@ -563,6 +600,10 @@ impl KickClient {
         if snap.chatroom_id == 0 || message_id.trim().is_empty() {
             return Err(AppError::Kick(String::from("chatroom or message id missing")));
         }
+        if oauth::load_tokens(&self.paths).is_some() {
+            let token = oauth::valid_access_token(&self.paths).await?;
+            return official::delete_message(&token, message_id).await;
+        }
         let kind = self.moderation_session(&snap)?;
         let safe_id = encode_path_segment(message_id.trim());
         let url = format!(
@@ -573,6 +614,9 @@ impl KickClient {
         Ok(())
     }
 
+    // shortcut: ban/timeout siguen por la webview porque el endpoint oficial exige
+    // `user_id` numérico y `/public/v1/users` no acepta slugs; migrar cuando
+    // tengamos el id del usuario desde el evento de chat.
     pub async fn ban_or_timeout(
         &self,
         app: &AppHandle,
@@ -641,6 +685,15 @@ impl KickClient {
         let val = self.eval_in_session(app, kind, &script).await?;
         if !val.get("ok").and_then(Value::as_bool).unwrap_or(false) {
             let status = val.get("status").and_then(Value::as_u64).unwrap_or(0);
+            // 401/403 = la cookie de Kick venció. Marcar la sesión caída para que la UI
+            // pida re-login en vez de mostrar un "403" críptico.
+            if status == 401 || status == 403 {
+                self.set_session_status(kind, SessionStatus::default()).await;
+                let _ = app.emit("kickflip:status", &self.status().await);
+                return Err(AppError::Kick(String::from(
+                    "la sesión de Kick venció. Volvé a iniciar sesión desde Ajustes.",
+                )));
+            }
             return Err(AppError::Kick(format!("kick session request failed ({status})")));
         }
         Ok(val)
@@ -697,6 +750,13 @@ impl KickClient {
             _ => Err(AppError::Kick(String::from("kick session bridge timed out"))),
         }
     }
+}
+
+/// Un mensaje es propio si acabamos de mandar ese mismo texto o si lo mandó una
+/// cuenta que nos pertenece (bot legacy o la autorizada por OAuth).
+fn message_is_own(sent_text_matches: bool, sender_lower: &str, own_users: &[String]) -> bool {
+    sent_text_matches
+        || (!sender_lower.is_empty() && own_users.iter().any(|user| user == sender_lower))
 }
 
 fn encode_path_segment(raw: &str) -> String {
@@ -894,6 +954,20 @@ mod tests {
         assert_eq!(resolved.followers, 4321);
         assert_eq!(resolved.category, "Just Chatting");
         assert!(resolved.started_at.is_some());
+    }
+
+    #[test]
+    fn own_messages_are_detected_by_text_or_by_known_account() {
+        let known = vec![String::from("kickflipbot"), String::from("streamer")];
+        // OAuth: el texto sigue siendo la señal más rápida.
+        assert!(message_is_own(true, "cualquiera", &known));
+        // Cuenta conocida (bot legacy u OAuth): propio aunque el texto no coincida.
+        assert!(message_is_own(false, "kickflipbot", &known));
+        assert!(message_is_own(false, "streamer", &known));
+        // Otro usuario: no es propio.
+        assert!(!message_is_own(false, "viewer", &known));
+        // Sender vacío no debe matchear contra una lista vacía.
+        assert!(!message_is_own(false, "", &[]));
     }
 
     #[test]
