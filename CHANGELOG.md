@@ -1,5 +1,10 @@
 # Changelog
 
+## [1.1.2] - 2026-11-29
+
+### Corregido
+- **Timeout al resolver el canal (`timeout resolving kick channel`)**: las consultas HTTP a Kick ahora usan el TLS nativo de Windows (Schannel) y, si Cloudflare las rechaza, un respaldo con `curl.exe` oculto (API v2 y v1), tanto para resolver el canal como para negociar la clave de Pusher. Se amplían los permisos del puente `kick-bridge` a todas las rutas de `kick.com`.
+
 ## [1.1.1] - 2026-11-29
 
 ### Corregido

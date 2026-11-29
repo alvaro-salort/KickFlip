@@ -1,6 +1,6 @@
 [package]
 name = "kickflip"
-version = "1.1.1"
+version = "1.1.2"
 description = "App gratuita y abierta para streamers de Kick: alertas graffiti, voz TTS gratis, chatbot, automod y widgets locales para OBS."
 authors = ["Alvaro Salort"]
 license = "GPL-3.0-or-later"

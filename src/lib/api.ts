@@ -402,8 +402,8 @@ function browserMock<T>(cmd: string, args?: Record<string, unknown>): T {
   if (cmd === 'check_for_update') {
     return {
       available: false,
-      currentVersion: '1.1.1',
-      latestVersion: '1.1.1',
+      currentVersion: '1.1.2',
+      latestVersion: '1.1.2',
       notes: '',
       portable: false
     } as T;
