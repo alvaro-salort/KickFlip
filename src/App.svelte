@@ -185,6 +185,9 @@
     connecting = true;
     try {
       status = await api.connectKick(slug);
+      if (status.channelSlug) {
+        channelInput = status.channelSlug;
+      }
     } catch (err) {
       notify(String(err));
     } finally {
@@ -507,6 +510,10 @@
               : t('topbar.connect')}
           </button>
         </div>
+
+        {#if status?.state === 'error' && status.errorMessage}
+          <p class="channel-error">{status.errorMessage}</p>
+        {/if}
       </form>
 
       <nav class="nav-list" aria-label="Navegación principal">
@@ -805,6 +812,14 @@
     min-height: 32px;
     padding: 0 10px;
     flex-shrink: 0;
+  }
+
+  .channel-error {
+    margin: 0;
+    font-size: 0.72rem;
+    line-height: 1.3;
+    color: var(--accent-danger);
+    word-break: break-word;
   }
 
   .nav-list {

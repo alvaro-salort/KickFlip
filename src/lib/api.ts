@@ -91,7 +91,7 @@ function createMockBoot(): AppBootPayload {
     overlayPort: 3877,
     overlayToken: 'preview_token_123456',
     writeLabelFiles: true,
-    pusherKey: '32cbd69e4b950bf97679',
+    pusherKey: '34bf7a0ff419a2a775b9',
     pusherCluster: 'us2',
     alerts: [
       {
