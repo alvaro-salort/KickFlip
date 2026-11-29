@@ -234,6 +234,7 @@ impl KickClient {
 
         {
             let mut guard = self.status.write().await;
+            guard.channel_slug = resolved.slug.clone();
             guard.channel_id = resolved.channel_id;
             guard.chatroom_id = resolved.chatroom_id;
             guard.is_live = resolved.is_live;
@@ -260,9 +261,14 @@ impl KickClient {
         });
         *self.state_forward_task.lock().await = Some(state_forward);
 
+        let (live_cluster, live_key) = self
+            .fetch_realtime_pusher_config(resolved.channel_id)
+            .await
+            .unwrap_or_else(|| (pusher_cluster.to_string(), pusher_key.to_string()));
+
         let handle = spawn_pusher_listener(
-            pusher_cluster.to_string(),
-            pusher_key.to_string(),
+            live_cluster,
+            live_key,
             resolved.channel_id,
             resolved.chatroom_id,
             event_tx.clone(),
@@ -271,7 +277,7 @@ impl KickClient {
         *self.pusher.lock().await = Some(handle);
 
         let client_clone = Arc::clone(self);
-        let slug_clone = slug.clone();
+        let slug_clone = resolved.slug.clone();
         let on_status_poll = Arc::clone(&on_status);
         let poll = tokio::spawn(async move {
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(POLL_INTERVAL_SECS));
@@ -299,25 +305,71 @@ impl KickClient {
     }
 
     async fn resolve_channel(&self, app: &AppHandle, slug: &str) -> AppResult<ResolvedChannel> {
-        if let Ok(channel) = self.fetch_channel_http(slug).await {
-            return Ok(channel);
+        let candidates = slug_candidates(slug);
+        let mut had_non_404_error = false;
+        for candidate in &candidates {
+            match self.fetch_channel_http(candidate).await {
+                Ok(channel) => return Ok(channel),
+                Err(HttpResolveErr::NotFound) => {}
+                Err(HttpResolveErr::Other) => {
+                    had_non_404_error = true;
+                }
+            }
         }
-        self.resolve_channel_via_webview(app, slug).await
+        if !had_non_404_error {
+            return Err(AppError::Kick(format!("No se encontró el canal @{slug} en Kick.")));
+        }
+        let primary = candidates.first().map(String::as_str).unwrap_or(slug);
+        self.resolve_channel_via_webview(app, primary).await
     }
 
-    async fn fetch_channel_http(&self, slug: &str) -> AppResult<ResolvedChannel> {
+    async fn fetch_channel_http(&self, slug: &str) -> Result<ResolvedChannel, HttpResolveErr> {
         let url = format!("https://kick.com/api/v2/channels/{slug}");
         let resp = self
             .http
             .get(&url)
-            .header("Accept", "application/json")
+            .header("Accept", "application/json, text/plain, */*")
+            .header("Origin", "https://kick.com")
+            .header("Referer", "https://kick.com/")
             .send()
-            .await?;
-        if !resp.status().is_success() {
-            return Err(AppError::Kick(format!("kick returned HTTP {}", resp.status())));
+            .await
+            .map_err(|_| HttpResolveErr::Other)?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Err(HttpResolveErr::NotFound);
         }
-        let body: Value = resp.json().await?;
-        extract_resolved_channel(slug, &body)
+        if !resp.status().is_success() {
+            return Err(HttpResolveErr::Other);
+        }
+        let body: Value = resp
+            .json()
+            .await
+            .map_err(|_| HttpResolveErr::Other)?;
+        extract_resolved_channel(slug, &body).map_err(|_| HttpResolveErr::Other)
+    }
+
+    async fn fetch_realtime_pusher_config(&self, channel_id: u64) -> Option<(String, String)> {
+        let url = format!(
+            "https://web.kick.com/api/v1/realtime/channels/{channel_id}/chat/connection"
+        );
+        let payload = serde_json::json!({
+            "client": { "id": "kickflip", "type": "web" },
+            "capabilities": { "accepted_providers": [{ "provider": "pusher" }] }
+        });
+        let resp = self
+            .http
+            .post(&url)
+            .header("Accept", "application/json")
+            .header("Origin", "https://kick.com")
+            .header("Referer", "https://kick.com/")
+            .json(&payload)
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let body: Value = resp.json().await.ok()?;
+        parse_realtime_pusher_config(&body)
     }
 
     async fn resolve_channel_via_webview(&self, app: &AppHandle, slug: &str) -> AppResult<ResolvedChannel> {
@@ -334,20 +386,26 @@ impl KickClient {
                         const raw = (document.body?.innerText || '').trim();
                         if (!raw.startsWith('{{') && !raw.startsWith('[')) return false;
                         const parsed = JSON.parse(raw);
-                        window.__TAURI_INTERNALS__?.invoke('kick_bridge_callback', {{ callId: '{call_id}', ok: true, payload: parsed }});
+                        if (!window.__TAURI_INTERNALS__?.invoke) return false;
+                        window.__TAURI_INTERNALS__.invoke('kick_bridge_callback', {{ callId: '{call_id}', ok: true, payload: parsed }});
                         return true;
                     }} catch {{
                         return false;
                     }}
                 }};
-                window.addEventListener('DOMContentLoaded', () => {{
+                const startPolling = () => {{
                     if (tryRead()) return;
                     let tries = 0;
                     const timer = setInterval(() => {{
                         tries += 1;
                         if (tryRead() || tries > 30) clearInterval(timer);
                     }}, 400);
-                }});
+                }};
+                if (document.readyState === 'loading') {{
+                    window.addEventListener('DOMContentLoaded', startPolling, {{ once: true }});
+                }} else {{
+                    startPolling();
+                }}
             }})();"#
         );
 
@@ -617,7 +675,59 @@ fn encode_path_segment(raw: &str) -> String {
     out
 }
 
+enum HttpResolveErr {
+    NotFound,
+    Other,
+}
+
+pub fn slug_candidates(slug: &str) -> Vec<String> {
+    let mut list = Vec::with_capacity(2);
+    if slug.contains('_') {
+        list.push(slug.replace('_', "-"));
+        list.push(slug.to_string());
+    } else {
+        list.push(slug.to_string());
+        if slug.contains('-') {
+            let alt = slug.replace('-', "_");
+            if alt != slug {
+                list.push(alt);
+            }
+        }
+    }
+    list.dedup();
+    list
+}
+
+fn parse_realtime_pusher_config(body: &Value) -> Option<(String, String)> {
+    let conns = body.get("data")?.get("connections")?.as_array()?;
+    for conn in conns {
+        if conn.get("provider").and_then(Value::as_str) != Some("pusher") {
+            continue;
+        }
+        let creds = conn.get("credentials")?;
+        let cluster = creds
+            .get("cluster")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+        let app_key = creds
+            .get("app_key")
+            .or_else(|| creds.get("appKey"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+        return Some((cluster.to_string(), app_key.to_string()));
+    }
+    None
+}
+
 pub fn extract_resolved_channel(slug: &str, body: &Value) -> AppResult<ResolvedChannel> {
+    let canonical_slug = body
+        .get("slug")
+        .and_then(Value::as_str)
+        .map(sanitize_channel_slug)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| slug.to_string());
     let channel_id = body
         .get("id")
         .and_then(Value::as_u64)
@@ -653,8 +763,16 @@ pub fn extract_resolved_channel(slug: &str, body: &Value) -> AppResult<ResolvedC
     let started_at = livestream
         .and_then(|ls| ls.get("created_at"))
         .and_then(Value::as_str)
-        .and_then(|raw| DateTime::parse_from_rfc3339(raw).ok())
-        .map(|dt| dt.with_timezone(&Utc));
+        .and_then(|raw| {
+            DateTime::parse_from_rfc3339(raw)
+                .ok()
+                .map(|dt| dt.with_timezone(&Utc))
+                .or_else(|| {
+                    chrono::NaiveDateTime::parse_from_str(raw, "%Y-%m-%d %H:%M:%S")
+                        .ok()
+                        .map(|ndt| ndt.and_utc())
+                })
+        });
     let followers = body
         .get("followers_count")
         .or_else(|| body.get("followersCount"))
@@ -662,7 +780,7 @@ pub fn extract_resolved_channel(slug: &str, body: &Value) -> AppResult<ResolvedC
         .unwrap_or(0);
 
     Ok(ResolvedChannel {
-        slug: slug.to_string(),
+        slug: canonical_slug,
         channel_id,
         chatroom_id,
         is_live,
@@ -682,21 +800,53 @@ mod tests {
     fn extract_resolved_channel_reads_live_metadata() {
         let json = serde_json::json!({
             "id": 98765,
+            "slug": "tomas-kj4",
             "followers_count": 4321,
             "chatroom": { "id": 55511 },
             "livestream": {
                 "is_live": true,
                 "viewer_count": 120,
                 "session_title": "Rankeds y kickflips",
+                "created_at": "2026-11-29 03:00:46",
                 "categories": [{ "name": "Just Chatting" }]
             }
         });
-        let resolved = extract_resolved_channel("alvaro", &json).expect("resolved");
+        let resolved = extract_resolved_channel("tomas_kj4", &json).expect("resolved");
+        assert_eq!(resolved.slug, "tomas-kj4");
         assert_eq!(resolved.channel_id, 98765);
         assert_eq!(resolved.chatroom_id, 55511);
         assert!(resolved.is_live);
         assert_eq!(resolved.viewers, 120);
         assert_eq!(resolved.followers, 4321);
         assert_eq!(resolved.category, "Just Chatting");
+        assert!(resolved.started_at.is_some());
+    }
+
+    #[test]
+    fn slug_candidates_tries_hyphen_for_underscore() {
+        assert_eq!(slug_candidates("tomas_kj4"), vec!["tomas-kj4", "tomas_kj4"]);
+        assert_eq!(slug_candidates("tomas-kj4"), vec!["tomas-kj4", "tomas_kj4"]);
+        assert_eq!(slug_candidates("westcol"), vec!["westcol"]);
+    }
+
+    #[test]
+    fn parse_realtime_pusher_config_reads_cluster_and_key() {
+        let json = serde_json::json!({
+            "data": {
+                "connections": [
+                    {
+                        "provider": "pusher",
+                        "credentials": {
+                            "app_key": "34bf7a0ff419a2a775b9",
+                            "cluster": "us2"
+                        }
+                    }
+                ]
+            }
+        });
+        assert_eq!(
+            parse_realtime_pusher_config(&json),
+            Some((String::from("us2"), String::from("34bf7a0ff419a2a775b9")))
+        );
     }
 }

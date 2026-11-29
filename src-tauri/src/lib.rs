@@ -943,7 +943,7 @@ async fn connect_kick(
         });
     });
 
-    state
+    let snap = state
         .kick
         .connect(
             &app,
@@ -954,7 +954,18 @@ async fn connect_kick(
             on_status,
         )
         .await
-        .map_err(String::from)
+        .map_err(String::from)?;
+
+    if !snap.channel_slug.is_empty() && snap.channel_slug != cfg.channel_slug {
+        let canonical = snap.channel_slug.clone();
+        let updated_cfg = state
+            .config_store
+            .update_in_memory(|draft| draft.channel_slug = canonical)
+            .await;
+        let _ = app.emit("kickflip:config", updated_cfg.as_ref());
+    }
+
+    Ok(snap)
 }
 
 #[tauri::command]

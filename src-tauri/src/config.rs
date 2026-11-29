@@ -10,7 +10,7 @@ use tokio::sync::{Mutex, RwLock};
 
 pub const CONFIG_SCHEMA_VERSION: u32 = 1;
 pub const DEFAULT_OVERLAY_PORT: u16 = 3877;
-pub const DEFAULT_PUSHER_KEY: &str = "32cbd69e4b950bf97679";
+pub const DEFAULT_PUSHER_KEY: &str = "34bf7a0ff419a2a775b9";
 pub const DEFAULT_PUSHER_CLUSTER: &str = "us2";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -780,7 +780,11 @@ fn normalize_config(config: &mut AppConfig) {
     if config.overlay_port == 0 {
         config.overlay_port = DEFAULT_OVERLAY_PORT;
     }
-    if config.pusher_key.trim().is_empty() {
+    let trimmed_key = config.pusher_key.trim();
+    if trimmed_key.is_empty()
+        || trimmed_key == "32cbd69e4b950bf97679"
+        || trimmed_key == "eb1d5f283081a78b932c"
+    {
         config.pusher_key = String::from(DEFAULT_PUSHER_KEY);
     }
     if config.pusher_cluster.trim().is_empty() {
@@ -795,21 +799,21 @@ fn normalize_config(config: &mut AppConfig) {
 }
 
 pub fn sanitize_channel_slug(raw: &str) -> String {
-    let trimmed = raw
-        .trim()
-        .trim_start_matches("https://kick.com/")
-        .trim_start_matches("http://kick.com/")
-        .trim_start_matches("https://www.kick.com/")
-        .trim_start_matches('@');
-    trimmed
+    let mut cleaned = raw.trim().to_ascii_lowercase();
+    for prefix in ["https://", "http://", "www.", "kick.com/"] {
+        if let Some(rest) = cleaned.strip_prefix(prefix) {
+            cleaned = rest.to_string();
+        }
+    }
+    let cleaned = cleaned.trim_start_matches(['@', '/']);
+    cleaned
         .split(['/', '?', '#'])
         .next()
         .unwrap_or("")
         .chars()
         .filter(|ch| ch.is_ascii_alphanumeric() || *ch == '_' || *ch == '-')
         .take(64)
-        .collect::<String>()
-        .to_lowercase()
+        .collect()
 }
 
 pub fn sanitize_asset_filename(original: &str) -> String {
@@ -872,6 +876,12 @@ mod tests {
             "westcol"
         );
         assert_eq!(sanitize_channel_slug("  @Alvaro_99/about "), "alvaro_99");
+        assert_eq!(sanitize_channel_slug("kick.com/tomas-kj4"), "tomas-kj4");
+        assert_eq!(
+            sanitize_channel_slug("HTTPS://WWW.KICK.COM/Tomas-kj4?tab=about"),
+            "tomas-kj4"
+        );
+        assert_eq!(sanitize_channel_slug("Tomas_kj4"), "tomas_kj4");
         assert_eq!(sanitize_channel_slug("invalid!$handle"), "invalidhandle");
     }
 

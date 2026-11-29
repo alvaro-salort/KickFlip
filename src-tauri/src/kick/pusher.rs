@@ -106,10 +106,7 @@ async fn run_single_connection(
         .map_err(|err| format!("subscribe send failed: {err}"))?;
     }
 
-    let _ = state_tx
-        .send((ConnectionState::Connected, String::new()))
-        .await;
-
+    let mut marked_connected = false;
     let mut ping_ticker = tokio::time::interval(Duration::from_secs(PING_INTERVAL_SECS));
     ping_ticker.tick().await;
     let mut last_rx = Instant::now();
@@ -136,6 +133,15 @@ async fn run_single_connection(
                         if let Some(env) = parse_pusher_frame(&text) {
                             if env.event == "pusher:error" {
                                 return Err(format!("pusher error: {}", env.data));
+                            }
+                            if !marked_connected
+                                && (env.event == "pusher:connection_established"
+                                    || env.event == "pusher_internal:subscription_succeeded")
+                            {
+                                marked_connected = true;
+                                let _ = state_tx
+                                    .send((ConnectionState::Connected, String::new()))
+                                    .await;
                             }
                             if let Some(ev) = parse_kick_event(&env.event, &env.data) {
                                 if dedup.mark_seen(&ev.id) {
