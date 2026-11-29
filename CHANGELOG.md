@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.1] - 2026-11-29
+
+### Corregido
+- **Conexión a Kick tras rotación de clave Pusher**: negociación automática de `app_key` y `cluster` activos vía `POST https://web.kick.com/api/v1/realtime/channels/{channel_id}/chat/connection`, clave por defecto actualizada a `34bf7a0ff419a2a775b9` y migración automática de configuraciones previas.
+- **Canales con guion bajo / URL sin `https://`**: resolución automática `_` ↔ `-` (`Tomas_kj4` → `tomas-kj4`), soporte para URLs como `kick.com/canal`, espera real a `DOMContentLoaded`/carga en WebView y parseo de fecha `created_at` de Kick para el uptime.
+- **Estado y errores visibles en el sidebar**: el indicador pasa a conectado recién al confirmar handshake/suscripción de Pusher y muestra en pantalla cualquier error de conexión debajo del campo del canal.
+
 ## [1.1.0] - 2026-11-28
 
 ### Agregado
