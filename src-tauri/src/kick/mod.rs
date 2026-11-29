@@ -97,6 +97,7 @@ pub struct KickClient {
 impl KickClient {
     pub fn new(paths: AppPaths) -> Self {
         let http = reqwest::Client::builder()
+            .use_native_tls()
             .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36")
             .timeout(std::time::Duration::from_secs(12))
             .build()
@@ -324,27 +325,51 @@ impl KickClient {
     }
 
     async fn fetch_channel_http(&self, slug: &str) -> Result<ResolvedChannel, HttpResolveErr> {
-        let url = format!("https://kick.com/api/v2/channels/{slug}");
-        let resp = self
+        let v2_url = format!("https://kick.com/api/v2/channels/{slug}");
+        let v1_url = format!("https://kick.com/api/v1/channels/{slug}");
+        let mut saw_404 = false;
+
+        if let Ok(resp) = self
             .http
-            .get(&url)
+            .get(&v2_url)
             .header("Accept", "application/json, text/plain, */*")
             .header("Origin", "https://kick.com")
             .header("Referer", "https://kick.com/")
             .send()
             .await
-            .map_err(|_| HttpResolveErr::Other)?;
-        if resp.status() == reqwest::StatusCode::NOT_FOUND {
-            return Err(HttpResolveErr::NotFound);
+        {
+            if resp.status() == reqwest::StatusCode::NOT_FOUND {
+                saw_404 = true;
+            } else if resp.status().is_success() {
+                if let Ok(body) = resp.json::<Value>().await {
+                    if let Ok(ch) = extract_resolved_channel(slug, &body) {
+                        return Ok(ch);
+                    }
+                }
+            }
         }
-        if !resp.status().is_success() {
-            return Err(HttpResolveErr::Other);
+
+        if !saw_404 {
+            for url in [&v2_url, &v1_url] {
+                if let Some((status, raw)) = curl_request("GET", url, None).await {
+                    if status == 404 {
+                        saw_404 = true;
+                    } else if (200..300).contains(&status) {
+                        if let Ok(body) = serde_json::from_str::<Value>(&raw) {
+                            if let Ok(ch) = extract_resolved_channel(slug, &body) {
+                                return Ok(ch);
+                            }
+                        }
+                    }
+                }
+            }
         }
-        let body: Value = resp
-            .json()
-            .await
-            .map_err(|_| HttpResolveErr::Other)?;
-        extract_resolved_channel(slug, &body).map_err(|_| HttpResolveErr::Other)
+
+        if saw_404 {
+            Err(HttpResolveErr::NotFound)
+        } else {
+            Err(HttpResolveErr::Other)
+        }
     }
 
     async fn fetch_realtime_pusher_config(&self, channel_id: u64) -> Option<(String, String)> {
@@ -355,7 +380,7 @@ impl KickClient {
             "client": { "id": "kickflip", "type": "web" },
             "capabilities": { "accepted_providers": [{ "provider": "pusher" }] }
         });
-        let resp = self
+        if let Ok(resp) = self
             .http
             .post(&url)
             .header("Accept", "application/json")
@@ -364,11 +389,22 @@ impl KickClient {
             .json(&payload)
             .send()
             .await
-            .ok()?;
-        if !resp.status().is_success() {
+        {
+            if resp.status().is_success() {
+                if let Ok(body) = resp.json::<Value>().await {
+                    if let Some(parsed) = parse_realtime_pusher_config(&body) {
+                        return Some(parsed);
+                    }
+                }
+            }
+        }
+
+        let payload_str = payload.to_string();
+        let (status, raw) = curl_request("POST", &url, Some(&payload_str)).await?;
+        if !(200..300).contains(&status) {
             return None;
         }
-        let body: Value = resp.json().await.ok()?;
+        let body: Value = serde_json::from_str(&raw).ok()?;
         parse_realtime_pusher_config(&body)
     }
 
@@ -680,6 +716,44 @@ enum HttpResolveErr {
     Other,
 }
 
+async fn curl_request(method: &str, url: &str, json_body: Option<&str>) -> Option<(u16, String)> {
+    let mut cmd = tokio::process::Command::new("curl.exe");
+    #[cfg(windows)]
+    {
+        cmd.creation_flags(0x08000000);
+    }
+    cmd.args([
+        "-sS",
+        "-m",
+        "10",
+        "-w",
+        "\n%{http_code}",
+        "-X",
+        method,
+        "-H",
+        "Accept: application/json, text/plain, */*",
+        "-H",
+        "Origin: https://kick.com",
+        "-H",
+        "Referer: https://kick.com/",
+        "-A",
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
+    ]);
+    if let Some(body) = json_body {
+        cmd.args(["-H", "Content-Type: application/json", "-d", body]);
+    }
+    cmd.arg(url);
+
+    let output = tokio::time::timeout(Duration::from_secs(12), cmd.output())
+        .await
+        .ok()?
+        .ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let (body, code_str) = text.trim_end().rsplit_once('\n')?;
+    let status = code_str.trim().parse::<u16>().ok()?;
+    Some((status, body.to_string()))
+}
+
 pub fn slug_candidates(slug: &str) -> Vec<String> {
     let mut list = Vec::with_capacity(2);
     if slug.contains('_') {
@@ -848,5 +922,24 @@ mod tests {
             parse_realtime_pusher_config(&json),
             Some((String::from("us2"), String::from("34bf7a0ff419a2a775b9")))
         );
+    }
+
+    #[ignore]
+    #[tokio::test]
+    async fn live_resolve_tomas_kj4() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = AppPaths::from_root(dir.path()).expect("paths");
+        let client = KickClient::new(paths);
+        let ch = client
+            .fetch_channel_http("tomas-kj4")
+            .await
+            .unwrap_or_else(|_| panic!("failed resolving tomas-kj4"));
+        let pusher = client.fetch_realtime_pusher_config(ch.channel_id).await;
+        println!(
+            "RESOLVED slug={} channel_id={} chatroom_id={} pusher={:?}",
+            ch.slug, ch.channel_id, ch.chatroom_id, pusher
+        );
+        assert_eq!(ch.slug, "tomas-kj4");
+        assert!(pusher.is_some());
     }
 }

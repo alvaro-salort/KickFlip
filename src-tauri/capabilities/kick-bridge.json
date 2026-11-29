@@ -4,7 +4,7 @@
   "description": "Allow Kick login and hidden bridge webviews to invoke kick_bridge_callback",
   "windows": ["kick-auth-streamer", "kick-auth-bot", "kick-resolver-*"],
   "remote": {
-    "urls": ["https://kick.com/*", "https://*.kick.com/*"]
+    "urls": ["https://kick.com/*", "https://kick.com/**", "https://*.kick.com/*", "https://*.kick.com/**"]
   },
   "permissions": ["core:default"]
 }
