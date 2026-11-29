@@ -17,7 +17,7 @@
     <img src="https://img.shields.io/badge/Windows_10%2F11-x64-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="Windows 10 y 11 x64" />
   </a>
   <a href="LICENSE">
-    <img src="https://img.shields.io/github/license/alvaro-salort/KickFlip?style=for-the-badge&color=18181B&label=Licencia" alt="Licencia GPL v3" />
+    <img src="https://img.shields.io/badge/LICENCIA-GPLv3-E95420?style=for-the-badge&color=18181B&label=Licencia" alt="Licencia GPL v3" />
   </a>
 </p>
 
