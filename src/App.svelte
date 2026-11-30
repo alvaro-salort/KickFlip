@@ -1,8 +1,12 @@
-<script lang="ts">
-  import { onMount, onDestroy } from 'svelte';
+﻿<script lang="ts">
+  import { onMount, onDestroy, tick } from 'svelte';
   import NavIcon, { type IconName } from './components/NavIcon.svelte';
+  import GuideDrawer from './components/GuideDrawer.svelte';
+  import Onboarding from './components/Onboarding.svelte';
   import { api, subscribe } from './lib/api';
+  import { guide } from './lib/guide.svelte';
   import { t } from './lib/i18n';
+  import { searchEntries, type SearchEntry } from './lib/searchIndex';
   import logoUrl from './assets/logo.png';
   import bannerUrl from './assets/banner.png';
   import type {
@@ -64,8 +68,13 @@
   let channelInput = $state('');
   let searchQuery = $state('');
   let searchInputEl = $state<HTMLInputElement | null>(null);
+  let searchWrapEl = $state<HTMLDivElement | null>(null);
+  let searchOpen = $state(false);
+  let searchActive = $state(0);
   let connecting = $state(false);
+  let showOnboarding = $state(false);
   let toastMessage = $state('');
+  let toastKind = $state<'success' | 'error' | 'info'>('success');
   let pendingUpdate = $state<UpdateAvailableEvent | null>(null);
   let installingUpdate = $state(false);
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
@@ -84,6 +93,13 @@
   );
   const ytOrigin = $derived(
     typeof window !== 'undefined' && window.location?.origin ? window.location.origin : ''
+  );
+
+  const searchResults = $derived(searchEntries(searchQuery));
+  const ttsOn = $derived(Boolean(config?.tts.enabled) && !ttsStatus.muted);
+  const alertsPaused = $derived(Boolean(config?.overlays.alertsPaused));
+  const channelActive = $derived(
+    status?.state === 'connected' || status?.state === 'connecting' || status?.state === 'reconnecting'
   );
 
   function postYtCommand(func: string, args: unknown[] = []): void {
@@ -146,23 +162,23 @@
     { id: 'music', label: t('nav.music'), icon: 'music', keywords: 'musica smtc spotify song request sr' }
   ];
 
-  function notify(msg: string): void {
+  function notify(msg: string, kind: 'success' | 'error' | 'info' = 'success'): void {
     if (toastTimer) clearTimeout(toastTimer);
     toastMessage = msg;
+    toastKind = kind;
     toastTimer = setTimeout(() => {
       toastMessage = '';
       toastTimer = null;
-    }, 2400);
+    }, kind === 'error' ? 4200 : 2400);
   }
 
   async function saveConfig(next: AppConfig): Promise<boolean> {
     try {
       const saved = await api.saveConfig(next);
       config = saved;
-      notify('Configuración guardada');
       return true;
     } catch (err) {
-      notify(String(err));
+      notify(String(err), 'error');
       return false;
     }
   }
@@ -173,13 +189,13 @@
       try {
         status = await api.disconnectKick();
       } catch (err) {
-        notify(String(err));
+        notify(String(err), 'error');
       }
       return;
     }
     const slug = channelInput.trim();
     if (!slug) {
-      notify('Escribí el nombre de tu canal de Kick.');
+      notify('Escribí el nombre de tu canal de Kick.', 'error');
       return;
     }
     connecting = true;
@@ -189,21 +205,30 @@
         channelInput = status.channelSlug;
       }
     } catch (err) {
-      notify(String(err));
+      notify(String(err), 'error');
     } finally {
       connecting = false;
     }
   }
 
-  async function toggleMuteTts(): Promise<void> {
-    const wantMuted = !ttsStatus.muted;
-    if (wantMuted) {
+  async function toggleTts(): Promise<void> {
+    if (!config) return;
+    if (ttsOn) {
       clearLocalTts();
+      const snap = $state.snapshot(config);
+      await saveConfig({ ...snap, tts: { ...snap.tts, enabled: false } });
+      return;
     }
-    try {
-      ttsStatus = await api.setTtsMuted(wantMuted);
-    } catch (err) {
-      notify(String(err));
+    if (ttsStatus.muted) {
+      try {
+        ttsStatus = await api.setTtsMuted(false);
+      } catch (err) {
+        notify(String(err), 'error');
+      }
+    }
+    if (!config.tts.enabled) {
+      const snap = $state.snapshot(config);
+      await saveConfig({ ...snap, tts: { ...snap.tts, enabled: true } });
     }
   }
 
@@ -219,22 +244,74 @@
     });
   }
 
+  function navigateTo(page: string): void {
+    const tabs: TabId[] = [
+      'home',
+      'live',
+      'alerts',
+      'tts',
+      'chatbot',
+      'automod',
+      'overlays',
+      'music',
+      'settings'
+    ];
+    if (tabs.includes(page as TabId)) {
+      activeTab = page as TabId;
+    }
+  }
+
+  function closeOnboarding(): void {
+    showOnboarding = false;
+    try {
+      localStorage.setItem('kickflip.onboarding.v1', '1');
+    } catch {
+      // Sin almacenamiento: se vuelve a mostrar la próxima vez.
+    }
+  }
+
+  async function gotoSearchEntry(entry: SearchEntry): Promise<void> {
+    activeTab = entry.page;
+    searchQuery = '';
+    searchOpen = false;
+    searchInputEl?.blur();
+    await tick();
+    if (!entry.target) return;
+    const el = document.querySelector<HTMLElement>(`[data-search="${entry.target}"]`);
+    if (!el) return;
+    el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    el.classList.add('is-highlighted');
+    window.setTimeout(() => el.classList.remove('is-highlighted'), 1800);
+  }
+
   function handleSearchSubmit(e: Event): void {
     e.preventDefault();
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return;
-    if ((q.length >= 3 && 'ajustes configuracion sesion backup'.includes(q)) || q.includes('ajuste')) {
-      activeTab = 'settings';
-      searchQuery = '';
+    const first = searchResults[0];
+    if (first) void gotoSearchEntry(first);
+  }
+
+  function handleSearchKeydown(e: KeyboardEvent): void {
+    if (e.key === 'Escape') {
+      searchOpen = false;
       return;
     }
-    const found = navItems.find(
-      (item) => item.label.toLowerCase().includes(q) || item.keywords.includes(q)
-    );
-    if (found) {
-      activeTab = found.id;
-      searchQuery = '';
+    if (!searchResults.length) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      searchActive = (searchActive + 1) % searchResults.length;
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      searchActive = (searchActive - 1 + searchResults.length) % searchResults.length;
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      const entry = searchResults[searchActive] ?? searchResults[0];
+      if (entry) void gotoSearchEntry(entry);
     }
+  }
+
+  function handleGlobalClick(e: MouseEvent): void {
+    if (!searchWrapEl) return;
+    if (!searchWrapEl.contains(e.target as Node)) searchOpen = false;
   }
 
   function handleGlobalKeydown(e: KeyboardEvent): void {
@@ -372,6 +449,7 @@
   onMount(async () => {
     window.addEventListener('keydown', handleGlobalKeydown);
     window.addEventListener('message', handleYtMessage);
+    window.addEventListener('click', handleGlobalClick);
     try {
       const initial = await api.getBootState();
       if (disposed) return;
@@ -385,6 +463,14 @@
       modLogs = initial.modLogs;
       labels = initial.labels;
       overlayBaseUrl = initial.overlayBaseUrl;
+
+      try {
+        const onboardingDone = localStorage.getItem('kickflip.onboarding.v1');
+        const hasActivity = localStorage.getItem('kickflip.checklist.v1');
+        showOnboarding = !onboardingDone && !hasActivity;
+      } catch {
+        // Sin almacenamiento no mostramos el onboarding para no repetirlo siempre.
+      }
 
       const subs = await Promise.all([
         subscribe('kickflip:status', (payload) => {
@@ -427,7 +513,7 @@
         }),
         subscribe('kickflip:tts-error', (payload) => {
           const msg = (payload as { message?: string })?.message;
-          notify(msg ? `TTS: ${msg}` : 'TTS: no se pudo generar la voz');
+          notify(msg ? `TTS: ${msg}` : 'TTS: no se pudo generar la voz', 'error');
         }),
         subscribe('kickflip:music', (payload) => {
           music = payload as MusicSnapshot;
@@ -446,7 +532,7 @@
         unsubs.push(...subs);
       }
     } catch (err) {
-      notify(String(err));
+      notify(String(err), 'error');
     }
   });
 
@@ -456,6 +542,7 @@
     clearLocalTts();
     window.removeEventListener('keydown', handleGlobalKeydown);
     window.removeEventListener('message', handleYtMessage);
+    window.removeEventListener('click', handleGlobalClick);
     for (const off of unsubs) off();
   });
 </script>
@@ -508,10 +595,14 @@
             placeholder={t('topbar.channelPlaceholder')}
             aria-label="Canal de Kick"
           />
-          <button type="submit" class="btn btn-primary connect-btn" disabled={connecting}>
-            {status?.state === 'connected' || status?.state === 'connecting' || status?.state === 'reconnecting'
-              ? t('topbar.disconnect')
-              : t('topbar.connect')}
+          <button
+            type="submit"
+            class="btn connect-btn"
+            class:btn-primary={!channelActive}
+            class:btn-secondary={channelActive}
+            disabled={connecting}
+          >
+            {channelActive ? t('topbar.disconnect') : t('topbar.connect')}
           </button>
         </div>
 
@@ -539,29 +630,37 @@
       {#if pendingUpdate}
         <button
           type="button"
-          class="update-tray-btn"
+          class="update-row"
           disabled={installingUpdate}
-          aria-label={`Descargar actualización (v${pendingUpdate.version})`}
-          data-tooltip={installingUpdate
-            ? 'Descargando actualización...'
-            : `Nueva actualización disponible · v${pendingUpdate.version}`}
+          aria-label={`Descargar actualización v${pendingUpdate.version}`}
           onclick={async () => {
             if (installingUpdate) return;
             installingUpdate = true;
             try {
               await api.installUpdate();
             } catch (err) {
-              notify(String(err));
+              notify(String(err), 'error');
               installingUpdate = false;
             }
           }}
         >
-          <span class="update-tray-icon">
-            <NavIcon name="download" size={18} />
-            <span class="update-dot" aria-hidden="true"></span>
+          <span class="nav-icon"><NavIcon name="download" size={18} /></span>
+          <span class="update-row-text">
+            {installingUpdate ? 'Descargando…' : 'Actualizar app'}
+            <span class="update-row-version">v{pendingUpdate.version}</span>
           </span>
+          {#if !installingUpdate}<span class="state-pill is-ready">Nuevo</span>{/if}
         </button>
       {/if}
+
+      <button
+        type="button"
+        class="nav-item"
+        onclick={() => guide.show('inicio')}
+      >
+        <span class="nav-icon"><NavIcon name="book" size={18} /></span>
+        <span>Guía</span>
+      </button>
 
       <button
         type="button"
@@ -583,38 +682,80 @@
     </div>
 
     <header class="topbar">
-      <form class="search-wrap" onsubmit={handleSearchSubmit}>
-        <span class="search-icon"><NavIcon name="search" size={16} /></span>
-        <input
-          bind:this={searchInputEl}
-          class="input search-input"
-          type="search"
-          bind:value={searchQuery}
-          placeholder={t('topbar.searchPlaceholder')}
-          aria-label={t('topbar.searchPlaceholder')}
-        />
-        <span class="mono kbd-chip">Ctrl K</span>
-      </form>
+      <div class="search-wrap" bind:this={searchWrapEl}>
+        <form onsubmit={handleSearchSubmit}>
+          <span class="search-icon"><NavIcon name="search" size={16} /></span>
+          <input
+            bind:this={searchInputEl}
+            class="input search-input"
+            class:has-query={searchQuery.trim().length > 0}
+            type="search"
+            role="combobox"
+            bind:value={searchQuery}
+            placeholder="Buscar ajustes…"
+            aria-label="Buscar ajustes"
+            aria-autocomplete="list"
+            aria-controls="search-results"
+            aria-expanded={searchOpen && searchQuery.trim().length > 0}
+            oninput={() => {
+              searchActive = 0;
+              searchOpen = true;
+            }}
+            onfocus={() => (searchOpen = true)}
+            onkeydown={handleSearchKeydown}
+          />
+          {#if !searchQuery.trim()}<span class="mono kbd-chip">Ctrl K</span>{/if}
+        </form>
+
+        {#if searchOpen && searchQuery.trim()}
+          <div class="search-results" id="search-results" role="listbox" aria-label="Resultados">
+            {#if searchResults.length === 0}
+              <p class="search-empty">
+                Sin coincidencias. Probá con <strong>voz</strong>, <strong>alertas</strong> u <strong>OBS</strong>.
+              </p>
+            {:else}
+              {#each searchResults as entry, i (entry.page + entry.label)}
+                <button
+                  type="button"
+                  class="search-result"
+                  class:is-active={i === searchActive}
+                  role="option"
+                  aria-selected={i === searchActive}
+                  onmouseenter={() => (searchActive = i)}
+                  onclick={() => gotoSearchEntry(entry)}
+                >
+                  <span class="sr-label">{entry.label}</span>
+                  <span class="sr-section">{entry.section}</span>
+                </button>
+              {/each}
+            {/if}
+          </div>
+        {/if}
+      </div>
 
       <div class="topbar-actions">
         <button
           type="button"
-          class="btn btn-secondary"
-          onclick={toggleMuteTts}
-          aria-pressed={ttsStatus.muted}
+          class="btn btn-secondary toggle-btn"
+          onclick={toggleTts}
+          aria-pressed={ttsOn}
+          title={ttsOn ? 'Apagar la voz' : 'Prender la voz'}
         >
-          <NavIcon name={ttsStatus.muted ? 'volumeX' : 'volume2'} size={16} />
-          <span>{ttsStatus.muted ? 'TTS silenciado' : 'TTS activo'}</span>
+          <span class="status-dot" class:is-on={ttsOn} class:is-off={!ttsOn}></span>
+          <NavIcon name={ttsOn ? 'volume2' : 'volumeX'} size={16} />
+          <span>{ttsOn ? 'Voz activa' : 'Voz apagada'}</span>
         </button>
 
         <button
           type="button"
-          class="btn btn-secondary"
+          class="btn btn-secondary toggle-btn"
           onclick={togglePauseAlerts}
-          aria-pressed={config?.overlays.alertsPaused ?? false}
+          aria-pressed={!alertsPaused}
+          title={alertsPaused ? 'Reanudar las alertas' : 'Pausar las alertas'}
         >
-          <NavIcon name={config?.overlays.alertsPaused ? 'play' : 'pause'} size={16} />
-          <span>{config?.overlays.alertsPaused ? 'Alertas pausadas' : 'Alertas activas'}</span>
+          <span class="status-dot" class:is-on={!alertsPaused} class:is-warn={alertsPaused}></span>
+          <NavIcon name="bell" size={16} />
+          <span>{alertsPaused ? 'Alertas pausadas' : 'Alertas activas'}</span>
         </button>
       </div>
     </header>
@@ -633,7 +774,7 @@
           onNotify={notify}
         />
       {:else if activeTab === 'live'}
-        <LiveView {events} {status} onNotify={notify} />
+        <LiveView {events} {status} onNotify={notify} onNavigate={(tab) => (activeTab = tab)} />
       {:else if activeTab === 'alerts'}
         <AlertsView {config} onSave={saveConfig} onNotify={notify} />
       {:else if activeTab === 'tts'}
@@ -643,7 +784,13 @@
       {:else if activeTab === 'automod'}
         <AutomodView {config} {modLogs} onSave={saveConfig} />
       {:else if activeTab === 'overlays'}
-        <OverlaysView {config} {overlayBaseUrl} onSave={saveConfig} onNotify={notify} />
+        <OverlaysView
+          {config}
+          {overlayBaseUrl}
+          onSave={saveConfig}
+          onNotify={notify}
+          onNavigate={(tab) => (activeTab = tab)}
+        />
       {:else if activeTab === 'music'}
         <MusicView {config} {music} onSave={saveConfig} onUpdateMusic={(m) => (music = m)} onNotify={notify} />
       {:else if activeTab === 'settings'}
@@ -675,12 +822,27 @@
   {/if}
 
   {#if toastMessage}
-    <div class="toast" role="status" aria-live="polite">
-      <NavIcon name="check" size={16} />
+    <div
+      class="toast"
+      class:is-error={toastKind === 'error'}
+      class:is-info={toastKind === 'info'}
+      class:is-success={toastKind === 'success'}
+      role={toastKind === 'error' ? 'alert' : 'status'}
+      aria-live="polite"
+    >
+      <span class="toast-icon">
+        <NavIcon name={toastKind === 'success' ? 'check' : 'info'} size={16} />
+      </span>
       <span>{toastMessage}</span>
     </div>
   {/if}
 </div>
+
+<GuideDrawer onNavigate={navigateTo} />
+
+{#if showOnboarding}
+  <Onboarding onClose={closeOnboarding} onNavigate={navigateTo} />
+{/if}
 
 <style>
   .shell {
@@ -813,7 +975,7 @@
   }
 
   .connect-btn {
-    min-height: 32px;
+    min-height: 36px;
     padding: 0 10px;
     flex-shrink: 0;
   }
@@ -877,77 +1039,55 @@
     gap: 8px;
   }
 
-  .update-tray-btn {
-    position: relative;
-    width: 38px;
-    height: 36px;
-    padding: 0;
+  .update-row {
+    width: 100%;
+    min-height: 38px;
+    padding: 6px 10px;
     border-radius: var(--radius-md);
-    border: 1px solid rgba(83, 252, 24, 0.35);
-    background-color: rgba(83, 252, 24, 0.1);
-    color: var(--kick-neon);
-    display: inline-flex;
+    border: 1px solid rgba(83, 252, 24, 0.28);
+    background-color: var(--bg-surface-low);
+    color: var(--text-primary);
+    display: flex;
     align-items: center;
-    justify-content: center;
-    cursor: pointer;
-    transition: background-color var(--dur-fast) var(--ease-state),
+    gap: 10px;
+    text-align: left;
+    transition:
+      background-color var(--dur-fast) var(--ease-state),
       border-color var(--dur-fast) var(--ease-state);
   }
 
-  .update-tray-btn:hover:not(:disabled),
-  .update-tray-btn:focus-visible:not(:disabled) {
-    background-color: rgba(83, 252, 24, 0.18);
-    border-color: var(--kick-neon);
+  .update-row:hover:not(:disabled),
+  .update-row:focus-visible:not(:disabled) {
+    background-color: var(--bg-elevated);
+    border-color: rgba(83, 252, 24, 0.5);
   }
 
-  .update-tray-btn:disabled {
-    opacity: 0.6;
+  .update-row:disabled {
+    opacity: 0.7;
     cursor: wait;
   }
 
-  .update-tray-icon {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
+  .update-row .nav-icon {
+    color: var(--kick-neon);
   }
 
-  .update-dot {
-    position: absolute;
-    top: -3px;
-    right: -4px;
-    width: 8px;
-    height: 8px;
-    border-radius: 999px;
-    background-color: var(--kick-neon);
-    box-shadow: 0 0 0 2px var(--bg-sidebar);
-  }
-
-  .update-tray-btn::after {
-    content: attr(data-tooltip);
-    position: absolute;
-    left: 0;
-    bottom: calc(100% + 8px);
-    padding: 6px 10px;
-    border-radius: var(--radius-sm);
-    background-color: #111b0d;
-    border: 1px solid rgba(83, 252, 24, 0.38);
-    color: var(--text-primary);
-    font-size: 0.75rem;
+  .update-row-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    font-size: var(--text-sm);
     font-weight: 600;
-    white-space: nowrap;
-    pointer-events: none;
-    opacity: 0;
-    transform: translateY(4px);
-    transition: opacity 0.14s ease, transform 0.14s ease;
-    z-index: 60;
-    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+    line-height: 1.25;
   }
 
-  .update-tray-btn:hover::after,
-  .update-tray-btn:focus-visible::after {
-    opacity: 1;
-    transform: translateY(0);
+  .update-row-version {
+    font-size: 0.75rem;
+    font-weight: 500;
+    color: var(--text-secondary);
+  }
+
+  .update-row .state-pill {
+    margin-left: auto;
   }
 
   .main-pane {
@@ -996,7 +1136,7 @@
 
   .topbar {
     position: relative;
-    z-index: 10;
+    z-index: 40;
     height: 64px;
     padding: 0 28px;
     border-bottom: 1px solid var(--border-subtle);
@@ -1022,9 +1162,16 @@
   .search-wrap {
     position: relative;
     flex: 1;
-    max-width: 420px;
+    max-width: 460px;
     display: flex;
     align-items: center;
+  }
+
+  .search-wrap form {
+    position: relative;
+    display: flex;
+    align-items: center;
+    width: 100%;
   }
 
   .search-icon {
@@ -1040,6 +1187,10 @@
     font-size: var(--text-sm);
   }
 
+  .search-input.has-query {
+    padding-right: 12px;
+  }
+
   .kbd-chip {
     position: absolute;
     right: 8px;
@@ -1050,6 +1201,78 @@
     font-size: 0.75rem;
     color: var(--text-secondary);
     pointer-events: none;
+  }
+
+  .search-results {
+    position: absolute;
+    top: calc(100% + 6px);
+    left: 0;
+    right: 0;
+    z-index: 70;
+    padding: 6px;
+    border-radius: var(--radius-md);
+    background-color: #111b0d;
+    border: 1px solid var(--border-strong);
+    box-shadow: 0 14px 34px rgba(0, 0, 0, 0.55);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    max-height: 320px;
+    overflow-y: auto;
+  }
+
+  .search-result {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 8px 10px;
+    border-radius: var(--radius-sm);
+    text-align: left;
+    color: var(--text-primary);
+    font-size: var(--text-sm);
+  }
+
+  .search-result:hover,
+  .search-result.is-active {
+    background-color: var(--bg-elevated);
+  }
+
+  .sr-label {
+    font-weight: 600;
+  }
+
+  .sr-section {
+    font-size: 0.75rem;
+    color: var(--text-secondary);
+    flex-shrink: 0;
+  }
+
+  .search-empty {
+    padding: 10px;
+    margin: 0;
+    font-size: var(--text-sm);
+    color: var(--text-secondary);
+  }
+
+  .toggle-btn {
+    gap: 8px;
+  }
+
+  .status-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background-color: var(--text-muted);
+    flex-shrink: 0;
+  }
+
+  .status-dot.is-on {
+    background-color: var(--accent-success);
+  }
+
+  .status-dot.is-warn {
+    background-color: var(--accent-warn);
   }
 
   .topbar-actions {
@@ -1072,15 +1295,46 @@
     position: fixed;
     right: 24px;
     bottom: 24px;
-    z-index: 50;
+    z-index: 90;
+    max-width: 440px;
     padding: 10px 16px;
     border-radius: var(--radius-md);
-    background-color: var(--kick-neon);
-    color: var(--kick-on-container);
+    background-color: var(--bg-elevated);
+    border: 1px solid var(--border-strong);
+    color: var(--text-primary);
     font-size: var(--text-sm);
-    font-weight: 700;
+    font-weight: 600;
     display: inline-flex;
     align-items: center;
     gap: 8px;
+  }
+
+  .toast-icon {
+    display: inline-flex;
+    flex-shrink: 0;
+  }
+
+  .toast.is-success {
+    border-color: rgba(68, 228, 0, 0.45);
+  }
+
+  .toast.is-success .toast-icon {
+    color: var(--accent-success);
+  }
+
+  .toast.is-error {
+    background-color: #3a1410;
+    border-color: var(--accent-danger);
+    color: #ffd9d4;
+  }
+
+  .toast.is-error .toast-icon {
+    color: var(--accent-danger);
+  }
+
+  .toast.is-info {
+    background-color: var(--bg-elevated);
+    border-color: var(--border-strong);
+    color: var(--text-primary);
   }
 </style>

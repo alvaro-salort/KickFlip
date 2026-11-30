@@ -1,8 +1,11 @@
-<script lang="ts">
+﻿<script lang="ts">
   import { onMount, untrack } from 'svelte';
   import { save as saveDialog } from '@tauri-apps/plugin-dialog';
   import NavIcon from '../components/NavIcon.svelte';
+  import HelpTip from '../components/HelpTip.svelte';
   import { api } from '../lib/api';
+  import { checkOverlayServer, overlayHealth, probeObs } from '../lib/overlayHealth.svelte';
+  import { uiMode } from '../lib/uiMode.svelte';
   import { t } from '../lib/i18n';
   import type {
     AppConfig,
@@ -20,7 +23,7 @@
     onUpdateStatus: (next: KickStatusSnapshot) => void;
     onUpdateAvailable: (ev: UpdateAvailableEvent) => void;
     onConfigImported: (next: AppConfig) => void;
-    onNotify: (msg: string) => void;
+    onNotify: (msg: string, kind?: 'success' | 'error' | 'info') => void;
   }
 
   let {
@@ -33,11 +36,14 @@
     onNotify
   }: Props = $props();
   let draft = $state<AppConfig>(untrack(() => $state.snapshot(config)));
-  let importText = $state('');
-  let showRestore = $state(false);
+  let fileInput = $state<HTMLInputElement | null>(null);
+  let showBrowserLogin = $state(false);
+  let showBot = $state(false);
   let showAdvanced = $state(false);
   let checkingUpdate = $state(false);
   let installingUpdate = $state(false);
+  let saving = $state(false);
+  let savedFlash = $state(false);
   let updateFound = $state<UpdateCheckResult | null>(null);
   let oauth = $state<KickOAuthStatus>({
     connected: false,
@@ -46,10 +52,20 @@
     userName: ''
   });
   let oauthBusy = $state(false);
+  let probing = $state(false);
+
+  const overlayUrl = $derived(`http://127.0.0.1:${draft.overlayPort}`);
+
+  const dirty = $derived(
+    draft.overlayPort !== config.overlayPort ||
+      draft.pusherCluster !== config.pusherCluster ||
+      draft.writeLabelFiles !== config.writeLabelFiles
+  );
 
   async function refreshOauth(): Promise<void> {
     try {
-      oauth = await api.kickOAuthStatus();
+      const next = await api.kickOAuthStatus();
+      if (next) oauth = next;
     } catch {
       // Sin backend (dev web) no hay estado que mostrar.
     }
@@ -57,21 +73,30 @@
 
   onMount(() => {
     void refreshOauth();
+    void checkOverlayServer(`http://127.0.0.1:${config.overlayPort}`);
   });
+
+  async function runDiagnostics(): Promise<void> {
+    if (probing) return;
+    probing = true;
+    await checkOverlayServer(overlayUrl);
+    await probeObs();
+    probing = false;
+  }
 
   async function connectOauth(): Promise<void> {
     if (oauthBusy) return;
     oauthBusy = true;
-    onNotify('Terminá la autorización en el navegador…');
+    onNotify('Terminá la autorización en el navegador…', 'info');
     try {
-      oauth = await api.startKickOAuth();
+      const next = await api.startKickOAuth();
+      if (next) oauth = next;
       onNotify(
-        oauth.connected
-          ? 'Cuenta autorizada con la API oficial de Kick'
-          : 'Kick no devolvió la autorización'
+        oauth.connected ? 'Cuenta autorizada con Kick' : 'Kick no devolvió la autorización',
+        oauth.connected ? 'success' : 'error'
       );
     } catch (err) {
-      onNotify(String(err));
+      onNotify(String(err), 'error');
     } finally {
       oauthBusy = false;
     }
@@ -79,12 +104,14 @@
 
   async function disconnectOauth(): Promise<void> {
     try {
-      oauth = await api.disconnectKickOAuth();
+      const next = await api.disconnectKickOAuth();
+      if (next) oauth = next;
       onNotify('Autorización de Kick eliminada');
     } catch (err) {
-      onNotify(String(err));
+      onNotify(String(err), 'error');
     }
   }
+
   let updateNote = $state('');
 
   async function checkUpdate(): Promise<void> {
@@ -117,17 +144,18 @@
       await api.installUpdate();
     } catch (err) {
       installingUpdate = false;
-      onNotify(String(err));
+      onNotify(String(err), 'error');
     }
   }
 
   async function saveSettings(): Promise<void> {
+    if (!dirty || saving) return;
     const port = Math.min(65530, Math.max(1024, Math.round(Number(draft.overlayPort) || 3877)));
     const cluster = draft.pusherCluster.trim() || 'us2';
     const portChanged = port !== config.overlayPort;
     draft.overlayPort = port;
     draft.pusherCluster = cluster;
-
+    saving = true;
     const latest = $state.snapshot(config);
     const ok = await onSave({
       ...latest,
@@ -135,17 +163,22 @@
       pusherCluster: cluster,
       writeLabelFiles: draft.writeLabelFiles
     });
-    if (ok && portChanged) {
-      onNotify('Puerto de OBS actualizado — reiniciá KickFlip para aplicarlo');
+    saving = false;
+    if (ok) {
+      savedFlash = true;
+      window.setTimeout(() => (savedFlash = false), 2200);
+      if (portChanged) {
+        onNotify('Puerto actualizado. Reiniciá KickFlip para aplicarlo.', 'info');
+      }
     }
   }
 
   async function openLogin(kind: SessionKind): Promise<void> {
     try {
       await api.openKickLogin(kind);
-      onNotify('Iniciá sesión en la ventana de Kick y luego tocá Comprobar');
+      onNotify('Iniciá sesión en la ventana de Kick y volvé a esta pantalla.', 'info');
     } catch (err) {
-      onNotify(String(err));
+      onNotify(String(err), 'error');
     }
   }
 
@@ -156,9 +189,12 @@
       if (kind === 'streamer') next.streamerSession = session;
       else next.botSession = session;
       onUpdateStatus(next);
-      onNotify(session.loggedIn ? `Sesión detectada: @${session.username}` : 'Todavía no hay sesión iniciada');
+      onNotify(
+        session.loggedIn ? `Sesión detectada: @${session.username}` : 'Todavía no hay sesión iniciada',
+        session.loggedIn ? 'success' : 'error'
+      );
     } catch (err) {
-      onNotify(String(err));
+      onNotify(String(err), 'error');
     }
   }
 
@@ -171,7 +207,7 @@
       onUpdateStatus(next);
       onNotify('Sesión cerrada');
     } catch (err) {
-      onNotify(String(err));
+      onNotify(String(err), 'error');
     }
   }
 
@@ -181,77 +217,95 @@
       try {
         const path = await saveDialog({
           defaultPath: 'kickflip-backup.json',
-          filters: [{ name: 'JSON', extensions: ['json'] }]
+          filters: [{ name: 'Copia de seguridad', extensions: ['json'] }]
         });
         if (path) {
           await api.writeBackupFile(path);
-          onNotify('Respaldo guardado en disco');
+          onNotify('Copia guardada en disco');
           return;
         }
       } catch {
         // Fallback al portapapeles si falla el selector de archivo
       }
       await navigator.clipboard.writeText(json);
-      onNotify('Respaldo copiado al portapapeles');
+      onNotify('Copia guardada en el portapapeles');
     } catch (err) {
-      onNotify(String(err));
+      onNotify(String(err), 'error');
     }
   }
 
-  async function importBackup(): Promise<void> {
-    if (!importText.trim()) return;
+  async function restoreFromFile(event: Event): Promise<void> {
+    const input = event.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
     try {
-      const imported = await api.importConfigJson(importText);
+      const raw = await file.text();
+      const imported = await api.importConfigJson(raw);
       draft = imported;
       onConfigImported(imported);
-      importText = '';
-      showRestore = false;
-      onNotify('Respaldo importado');
-    } catch (err) {
-      onNotify(String(err));
+      onNotify('Copia restaurada');
+    } catch {
+      onNotify('Ese archivo no es una copia válida de KickFlip.', 'error');
+    } finally {
+      input.value = '';
     }
+  }
+
+  function pickBackupFile(): void {
+    fileInput?.click();
   }
 </script>
 
 <section class="view">
   <div class="view-header">
-    <div>
+    <div class="title-line">
       <h1>{t('settings.title')}</h1>
-      <p class="muted">{t('settings.subtitle')}</p>
+      <HelpTip
+        text="Conectá tu cuenta de Kick para moderar y responder. Las copias de seguridad guardan toda la configuración en un archivo."
+        align="left" guideId="ajustes"
+      />
     </div>
-    <button type="button" class="btn btn-primary" onclick={saveSettings}>
-      {t('settings.save')}
-    </button>
+    <div class="header-actions">
+      {#if savedFlash}
+        <span class="save-ok">✓ Guardado</span>
+      {/if}
+      <button
+        type="button"
+        class="btn btn-secondary"
+        disabled={!dirty || saving}
+        onclick={saveSettings}
+        data-search="ajustes-guardar"
+      >
+        {saving ? 'Guardando…' : t('settings.save')}
+      </button>
+    </div>
   </div>
 
-  <div class="grid-two" class:is-expanded={showAdvanced || showRestore}>
-    <div class="panel stack">
+  <div class="grid-two" class:is-expanded={showAdvanced || showBrowserLogin || showBot}>
+    <div class="panel stack" data-search="ajustes-cuenta">
       <h2>Cuentas de Kick</h2>
-      <p class="muted">
-        Conectar tu cuenta habilita responder comandos en chat, moderar mensajes y leer canjes. La cuenta bot opcional envía las respuestas con otro usuario.
-      </p>
 
-      <div class="session-box">
+      <div class="session-box is-primary">
         <div>
-          <strong>API oficial de Kick</strong>
+          <strong>Conectá tu canal</strong>
           <div class="muted">
             {#if oauth.connected && !oauth.expired}
-              Autorizado{oauth.userName ? ` como @${oauth.userName}` : ''} — se renueva solo
+              Autorizado{oauth.userName ? ` como @${oauth.userName}` : ''}. Se renueva solo.
             {:else if oauth.connected}
-              Autorización vencida, reconectá
+              La autorización venció. Volvé a conectar.
             {:else}
-              Recomendado: autorizá en el navegador, sin ventanas de login
+              Es la forma recomendada: se abre el navegador una vez.
             {/if}
           </div>
         </div>
         <div class="inline-row">
           <button
             type="button"
-            class="btn btn-secondary"
+            class="btn btn-primary"
             disabled={oauthBusy}
             onclick={connectOauth}
           >
-            {oauthBusy ? 'Esperando…' : oauth.connected ? 'Reautorizar' : 'Autorizar con Kick'}
+            {oauthBusy ? 'Esperando…' : oauth.connected ? 'Volver a conectar' : 'Conectar con Kick'}
           </button>
           {#if oauth.connected}
             <button type="button" class="btn btn-danger" onclick={disconnectOauth}>Quitar</button>
@@ -259,81 +313,120 @@
         </div>
       </div>
 
-      <div class="session-box">
-        <div>
-          <strong>{t('settings.streamerSession')}</strong>
-          <div class="muted">
-            {status.streamerSession.loggedIn ? `Conectado como @${status.streamerSession.username}` : 'Sin iniciar sesión'}
-          </div>
-        </div>
-        <div class="inline-row">
-          <button type="button" class="btn btn-secondary" onclick={() => openLogin('streamer')}>
-            {t('settings.loginKick')}
-          </button>
-          <button type="button" class="btn btn-secondary" onclick={() => checkSession('streamer')}>
-            Comprobar
-          </button>
-          {#if status.streamerSession.loggedIn}
-            <button type="button" class="btn btn-danger" onclick={() => logout('streamer')}>
-              {t('settings.logoutKick')}
-            </button>
-          {/if}
-        </div>
+      <div class="session-current">
+        <span class="muted">Sesión principal:</span>
+        <strong>
+          {status.streamerSession.loggedIn
+            ? `@${status.streamerSession.username}`
+            : 'sin iniciar sesión'}
+        </strong>
+        {#if status.botSession.loggedIn}
+          <span class="muted">· Bot @{status.botSession.username}</span>
+        {/if}
       </div>
 
-      <div class="session-box">
-        <div>
-          <strong>{t('settings.botSession')}</strong>
-          <div class="muted">
-            {status.botSession.loggedIn ? `Bot activo como @${status.botSession.username}` : 'Opcional (sin configurar)'}
-          </div>
-        </div>
-        <div class="inline-row">
-          <button type="button" class="btn btn-secondary" onclick={() => openLogin('bot')}>
-            {t('settings.loginKick')}
-          </button>
-          <button type="button" class="btn btn-secondary" onclick={() => checkSession('bot')}>
-            Comprobar
-          </button>
-          {#if status.botSession.loggedIn}
-            <button type="button" class="btn btn-danger" onclick={() => logout('bot')}>
-              {t('settings.logoutKick')}
-            </button>
-          {/if}
-        </div>
-      </div>
-    </div>
+      <button
+        type="button"
+        class="advanced-toggle"
+        class:is-open={showBrowserLogin}
+        aria-expanded={showBrowserLogin}
+        onclick={() => (showBrowserLogin = !showBrowserLogin)}
+      >
+        <span class="chev"><NavIcon name="chevronDown" size={16} /></span>
+        <span>Usar inicio de sesión del navegador</span>
+      </button>
 
-    <div class="panel stack">
-      <h2>Respaldos y mantenimiento</h2>
-      <p class="muted">
-        Guardá una copia de tus alertas, comandos y ajustes para no perderlos o pasarlos a otra PC.
-      </p>
-
-      <div class="inline-row">
-        <button type="button" class="btn btn-secondary" onclick={exportBackup}>
-          {t('settings.exportBackup')}
-        </button>
-        <button type="button" class="btn btn-secondary" onclick={() => (showRestore = !showRestore)}>
-          Restaurar respaldo
-        </button>
-      </div>
-
-      {#if showRestore}
+      {#if showBrowserLogin}
         <div class="advanced-box">
-          <textarea
-            class="textarea"
-            rows="3"
-            bind:value={importText}
-            placeholder="Pegá aquí el texto JSON de tu respaldo..."
-          ></textarea>
-          <div>
-            <button type="button" class="btn btn-secondary" onclick={importBackup}>
-              {t('settings.importBackup')}
-            </button>
+          <p class="muted hint-xs">
+            Abre una ventana de Kick. Después de entrar, volvé y comprobá la sesión.
+          </p>
+          <div class="session-box">
+            <div>
+              <strong>{t('settings.streamerSession')}</strong>
+              <div class="muted">
+                {status.streamerSession.loggedIn
+                  ? `Conectado como @${status.streamerSession.username}`
+                  : 'Sin iniciar sesión'}
+              </div>
+            </div>
+            <div class="inline-row">
+              <button type="button" class="btn btn-secondary" onclick={() => openLogin('streamer')}>
+                {t('settings.loginKick')}
+              </button>
+              <button type="button" class="btn btn-secondary" onclick={() => checkSession('streamer')}>
+                Comprobar sesión
+              </button>
+              {#if status.streamerSession.loggedIn}
+                <button type="button" class="btn btn-danger" onclick={() => logout('streamer')}>
+                  {t('settings.logoutKick')}
+                </button>
+              {/if}
+            </div>
           </div>
         </div>
       {/if}
+
+      <button
+        type="button"
+        class="advanced-toggle"
+        class:is-open={showBot}
+        aria-expanded={showBot}
+        onclick={() => (showBot = !showBot)}
+      >
+        <span class="chev"><NavIcon name="chevronDown" size={16} /></span>
+        <span>Usar una cuenta bot para responder (opcional)</span>
+      </button>
+
+      {#if showBot}
+        <div class="advanced-box">
+          <div class="session-box">
+            <div>
+              <strong>{t('settings.botSession')}</strong>
+              <div class="muted">
+                {status.botSession.loggedIn
+                  ? `Bot activo como @${status.botSession.username}`
+                  : 'Opcional (sin configurar)'}
+              </div>
+            </div>
+            <div class="inline-row">
+              <button type="button" class="btn btn-secondary" onclick={() => openLogin('bot')}>
+                {t('settings.loginKick')}
+              </button>
+              <button type="button" class="btn btn-secondary" onclick={() => checkSession('bot')}>
+                Comprobar sesión
+              </button>
+              {#if status.botSession.loggedIn}
+                <button type="button" class="btn btn-danger" onclick={() => logout('bot')}>
+                  {t('settings.logoutKick')}
+                </button>
+              {/if}
+            </div>
+          </div>
+        </div>
+      {/if}
+    </div>
+
+    <div class="panel stack" data-search="ajustes-respaldo">
+      <h2>Copias de seguridad</h2>
+      <p class="muted">Guardá tus alertas, comandos y ajustes en un archivo, o recuperalos después.</p>
+
+      <div class="inline-row">
+        <button type="button" class="btn btn-secondary" onclick={exportBackup}>
+          Guardar copia…
+        </button>
+        <button type="button" class="btn btn-secondary" onclick={pickBackupFile}>
+          Restaurar desde archivo…
+        </button>
+        <input
+          bind:this={fileInput}
+          class="visually-hidden"
+          type="file"
+          accept="application/json,.json"
+          onchange={restoreFromFile}
+          tabindex="-1"
+        />
+      </div>
 
       <div class="row-divider stack">
         <div class="inline-row">
@@ -343,13 +436,13 @@
             onclick={async () => {
               try {
                 await api.clearTtsCache();
-                onNotify('Caché de voces vaciada');
+                onNotify('Audios temporales borrados');
               } catch (err) {
-                onNotify(String(err));
+                onNotify(String(err), 'error');
               }
             }}
           >
-            Limpiar caché de voces
+            Liberar espacio de voz
           </button>
           <button
             type="button"
@@ -371,7 +464,7 @@
           {/if}
         </div>
         <p class="muted">
-          {updateNote || 'Borra audios temporales guardados del TTS para liberar espacio en disco.'}
+          {updateNote || 'Los audios de voz se guardan temporales para responder más rápido.'}
         </p>
       </div>
 
@@ -380,11 +473,12 @@
           type="button"
           class="advanced-toggle"
           class:is-open={showAdvanced}
-          onclick={() => (showAdvanced = !showAdvanced)}
           aria-expanded={showAdvanced}
+          onclick={() => (showAdvanced = !showAdvanced)}
+          data-search="ajustes-avanzado"
         >
           <span class="chev"><NavIcon name="chevronDown" size={16} /></span>
-          <span>Opciones avanzadas (red y OBS)</span>
+          <span>Puerto y red</span>
         </button>
 
         {#if showAdvanced}
@@ -396,10 +490,58 @@
                 <span class="muted hint-xs">Solo cambialo si otro programa ya usa el 3877.</span>
               </label>
               <label class="field">
-                <span class="muted">Cluster de conexión</span>
+                <span class="muted">Servidor de conexión</span>
                 <input class="input" type="text" bind:value={draft.pusherCluster} />
-                <span class="muted hint-xs">Usá us2 salvo que Kick cambie de servidor.</span>
+                <span class="muted hint-xs">Dejalo en us2 salvo que Kick lo indique.</span>
               </label>
+            </div>
+
+            <div class="diag">
+              <div class="diag-row">
+                <span class="muted">Servidor de widgets</span>
+                <span
+                  class="state-pill"
+                  class:is-ready={overlayHealth.server === 'ok'}
+                  class:is-warn={overlayHealth.server === 'error'}
+                  class:is-off={overlayHealth.server === 'checking'}
+                >
+                  {#if overlayHealth.server === 'ok'}
+                    Activo · {overlayHealth.serverLatency} ms
+                  {:else if overlayHealth.server === 'error'}
+                    Sin respuesta
+                  {:else}
+                    Comprobando…
+                  {/if}
+                </span>
+              </div>
+              <div class="diag-row">
+                <span class="muted">OBS</span>
+                <span
+                  class="state-pill"
+                  class:is-ready={overlayHealth.obs === 'ok'}
+                  class:is-off={overlayHealth.obs !== 'ok'}
+                >
+                  {#if overlayHealth.obs === 'ok'}
+                    Detectado
+                  {:else if overlayHealth.obs === 'error'}
+                    No detectado
+                  {:else if overlayHealth.obs === 'checking'}
+                    Comprobando…
+                  {:else}
+                    Sin comprobar
+                  {/if}
+                </span>
+              </div>
+              <div class="diag-actions">
+                <button type="button" class="btn btn-secondary btn-sm" disabled={probing} onclick={runDiagnostics}>
+                  {probing ? 'Comprobando…' : 'Probar de nuevo'}
+                </button>
+                <span class="muted hint-xs">Puerto {draft.overlayPort}</span>
+              </div>
+              <p class="muted hint-xs">
+                Si el servidor no responde, puede que el puerto esté ocupado por otro programa. OBS se detecta
+                solo si su WebSocket está activado (puerto 4455).
+              </p>
             </div>
 
             <div class="toggle-group">
@@ -408,13 +550,28 @@
                 <span>Exportar archivos .txt para OBS</span>
               </label>
               <p class="muted hint-xs">
-                Guarda último seguidor y viewers en archivos de texto si preferís usar fuentes de texto en OBS.
+                Guarda el último seguidor y los viewers en archivos de texto, para fuentes de texto de OBS.
               </p>
             </div>
           </div>
         {/if}
       </div>
     </div>
+  </div>
+
+  <div class="panel preferences" data-search="ajustes-modo">
+    <div>
+      <strong>Modo simple</strong>
+      <p class="muted">Oculta las opciones avanzadas de todas las secciones.</p>
+    </div>
+    <label class="switch">
+      <input
+        type="checkbox"
+        checked={uiMode.simple}
+        onchange={(e) => (uiMode.simple = e.currentTarget.checked)}
+      />
+      <span>{uiMode.simple ? 'Activado' : 'Desactivado'}</span>
+    </label>
   </div>
 </section>
 
@@ -431,6 +588,23 @@
     justify-content: space-between;
     align-items: center;
     gap: 12px;
+  }
+
+  .title-line {
+    display: flex;
+    align-items: center;
+  }
+
+  .header-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .save-ok {
+    font-size: var(--text-sm);
+    font-weight: 600;
+    color: var(--accent-success);
   }
 
   .grid-two {
@@ -462,6 +636,19 @@
     border: 1px solid var(--border-subtle);
   }
 
+  .session-box.is-primary {
+    border-color: rgba(83, 252, 24, 0.32);
+    background-color: var(--bg-asphalt);
+  }
+
+  .session-current {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    flex-wrap: wrap;
+    font-size: var(--text-sm);
+  }
+
   .inline-row {
     display: flex;
     flex-wrap: wrap;
@@ -483,5 +670,58 @@
 
   .hint-xs {
     font-size: 0.75rem;
+    margin: 0;
+  }
+
+  .preferences {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+  }
+
+  .diag {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px;
+    border-radius: var(--radius-sm);
+    background-color: var(--bg-surface-low);
+    border: 1px solid var(--border-subtle);
+  }
+
+  .diag-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .diag-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .btn-sm {
+    padding: 6px 10px;
+    font-size: var(--text-sm);
+  }
+
+  .preferences p {
+    margin: 2px 0 0;
+  }
+
+  .visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
   }
 </style>

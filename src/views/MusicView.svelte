@@ -1,7 +1,11 @@
-<script lang="ts">
+﻿<script lang="ts">
   import { untrack } from 'svelte';
   import NavIcon from '../components/NavIcon.svelte';
+  import HelpTip from '../components/HelpTip.svelte';
+  import SaveBadge from '../components/SaveBadge.svelte';
   import { api } from '../lib/api';
+  import { bindAutosave, createAutosave } from '../lib/autosave.svelte';
+  import { uiMode } from '../lib/uiMode.svelte';
   import { t } from '../lib/i18n';
   import type { AppConfig, ChatRole, MusicConfig, MusicSnapshot } from '../lib/types';
 
@@ -10,7 +14,7 @@
     music: MusicSnapshot | null;
     onSave: (next: AppConfig) => Promise<boolean>;
     onUpdateMusic: (next: MusicSnapshot) => void;
-    onNotify: (msg: string) => void;
+    onNotify: (msg: string, kind?: 'success' | 'error' | 'info') => void;
   }
 
   let { config, music, onSave, onUpdateMusic, onNotify }: Props = $props();
@@ -18,6 +22,9 @@
   let songInput = $state('');
   let adding = $state(false);
   let showAdvanced = $state(false);
+
+  const saver = createAutosave(save);
+  const onField = bindAutosave(saver);
 
   const smtcCoverSrc = $derived.by(() => {
     const raw = music?.smtc.coverUrl ?? '';
@@ -27,12 +34,11 @@
     return `${raw}${sep}v=${key}`;
   });
 
-  async function save(): Promise<void> {
+  async function save(): Promise<boolean> {
     const snap = $state.snapshot(musicCfg);
     snap.maxDurationSeconds = Math.max(0, Math.round(Number(snap.maxDurationSeconds) || 0));
     snap.maxPerUser = Math.max(1, Math.round(Number(snap.maxPerUser) || 1));
-    musicCfg = snap;
-    await onSave({ ...$state.snapshot(config), music: snap });
+    return await onSave({ ...$state.snapshot(config), music: snap });
   }
 
   async function addSong(e: Event): Promise<void> {
@@ -45,7 +51,7 @@
       onUpdateMusic(updated);
       songInput = '';
     } catch (err) {
-      onNotify(String(err));
+      onNotify(String(err), 'error');
     } finally {
       adding = false;
     }
@@ -55,7 +61,7 @@
     try {
       onUpdateMusic(await api.skipMusicTrack());
     } catch (err) {
-      onNotify(String(err));
+      onNotify(String(err), 'error');
     }
   }
 
@@ -64,7 +70,7 @@
     try {
       onUpdateMusic(await api.setMusicPlaying(!music.requestPlaying));
     } catch (err) {
-      onNotify(String(err));
+      onNotify(String(err), 'error');
     }
   }
 
@@ -72,7 +78,7 @@
     try {
       onUpdateMusic(await api.removeMusicTrack(id));
     } catch (err) {
-      onNotify(String(err));
+      onNotify(String(err), 'error');
     }
   }
 
@@ -80,18 +86,21 @@
     try {
       onUpdateMusic(await api.clearMusicQueue());
     } catch (err) {
-      onNotify(String(err));
+      onNotify(String(err), 'error');
     }
   }
 </script>
 
-<section class="view">
+<section class="view" oninput={onField} onchange={onField}>
   <div class="view-header">
-    <div>
+    <div class="title-line">
       <h1>{t('music.title')}</h1>
-      <p class="muted">{t('music.subtitle')}</p>
+      <HelpTip
+        text="KickFlip puede mostrar en OBS lo que suena en tu PC, y aceptar pedidos de canciones desde el chat."
+        align="left" guideId="musica"
+      />
     </div>
-    <button type="button" class="btn btn-primary" onclick={save}>Guardar Música</button>
+    <SaveBadge state={saver.state} />
   </div>
 
   <div class="grid-two" class:is-expanded={showAdvanced}>
@@ -138,69 +147,81 @@
 
       <div class="row-divider stack">
         <h3>Configuración rápida</h3>
-        <div class="toggle-group">
+        <div class="toggle-group" data-search="musica-smtc">
           <label class="switch">
             <input type="checkbox" bind:checked={musicCfg.smtcEnabled} />
             <span>Mostrar lo que escuchás en tu PC</span>
           </label>
           <p class="muted toggle-desc">
-            Detecta automáticamente la canción que suena en Spotify, Chrome, YouTube o VLC para mostrarla en OBS.
+            Aparece en OBS el tema que suena en Spotify, Chrome, YouTube o VLC.
           </p>
         </div>
 
-        <label class="switch">
-          <input type="checkbox" bind:checked={musicCfg.requestsEnabled} />
-          <span>Permitir pedidos de YouTube por chat (!sr)</span>
-        </label>
-
-        <div>
-          <button
-            type="button"
-            class="advanced-toggle"
-            class:is-open={showAdvanced}
-            onclick={() => (showAdvanced = !showAdvanced)}
-            aria-expanded={showAdvanced}
-          >
-            <span class="chev"><NavIcon name="chevronDown" size={16} /></span>
-            <span>Opciones avanzadas</span>
-          </button>
-
-          {#if showAdvanced}
-            <div class="advanced-box">
-              <div class="two-cols">
-                <label class="field">
-                  <span class="muted">Comando</span>
-                  <input class="input" type="text" bind:value={musicCfg.requestCommand} />
-                </label>
-                <label class="field">
-                  <span class="muted">Rol mínimo</span>
-                  <select class="select" bind:value={musicCfg.minRole as ChatRole}>
-                    <option value="everyone">Todos</option>
-                    <option value="follower">Followers</option>
-                    <option value="subscriber">Subs</option>
-                    <option value="vip">VIPs</option>
-                    <option value="moderator">Mods</option>
-                  </select>
-                </label>
-                <label class="field">
-                  <span class="muted">Duración máx. (seg)</span>
-                  <input class="input tabular" type="number" min="30" bind:value={musicCfg.maxDurationSeconds} />
-                </label>
-                <label class="field">
-                  <span class="muted">Máximo por usuario</span>
-                  <input class="input tabular" type="number" min="1" bind:value={musicCfg.maxPerUser} />
-                </label>
-              </div>
-            </div>
-          {/if}
+        <div class="toggle-group" data-search="musica-pedidos">
+          <div class="switch-with-help">
+            <label class="switch">
+              <input type="checkbox" bind:checked={musicCfg.requestsEnabled} />
+              <span>Permitir pedidos por chat</span>
+            </label>
+            <HelpTip text="Los viewers piden canciones escribiendo !sr y el nombre del tema." guideId="musica" />
+          </div>
         </div>
+
+        {#if !uiMode.simple}
+          <div>
+            <button
+              type="button"
+              class="advanced-toggle"
+              class:is-open={showAdvanced}
+              onclick={() => (showAdvanced = !showAdvanced)}
+              aria-expanded={showAdvanced}
+            >
+              <span class="chev"><NavIcon name="chevronDown" size={16} /></span>
+              <span>Opciones avanzadas</span>
+            </button>
+
+            {#if showAdvanced}
+              <div class="advanced-box">
+                <div class="two-cols">
+                  <label class="field">
+                    <span class="muted">Comando</span>
+                    <input class="input" type="text" bind:value={musicCfg.requestCommand} />
+                  </label>
+                  <label class="field">
+                    <span class="muted">Quién puede pedir</span>
+                    <select class="select" bind:value={musicCfg.minRole as ChatRole}>
+                      <option value="everyone">Todos</option>
+                      <option value="follower">Seguidores</option>
+                      <option value="subscriber">Suscriptores</option>
+                      <option value="vip">VIPs</option>
+                      <option value="moderator">Mods</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span class="muted">Duración máx. (seg)</span>
+                    <input class="input tabular" type="number" min="30" bind:value={musicCfg.maxDurationSeconds} />
+                  </label>
+                  <label class="field">
+                    <span class="muted">Máximo por usuario</span>
+                    <input class="input tabular" type="number" min="1" bind:value={musicCfg.maxPerUser} />
+                  </label>
+                </div>
+              </div>
+            {/if}
+          </div>
+        {/if}
       </div>
     </div>
 
     <div class="panel stack">
       <div class="queue-head">
         <h2>{t('music.queueTitle')} ({music?.queue.length ?? 0})</h2>
-        <button type="button" class="btn btn-danger" onclick={clearAll}>
+        <button
+          type="button"
+          class="btn btn-danger"
+          disabled={!music || music.queue.length === 0}
+          onclick={clearAll}
+        >
           {t('music.clearQueue')}
         </button>
       </div>
@@ -211,6 +232,8 @@
           type="text"
           bind:value={songInput}
           placeholder={t('music.addUrlPlaceholder')}
+          data-no-save
+          aria-label="Buscar una canción"
         />
         <button type="submit" class="btn btn-secondary shrink-btn" disabled={adding}>
           {adding ? 'Buscando...' : t('music.addTrack')}
@@ -252,6 +275,17 @@
     justify-content: space-between;
     align-items: center;
     gap: 12px;
+  }
+
+  .title-line {
+    display: flex;
+    align-items: center;
+  }
+
+  .switch-with-help {
+    display: flex;
+    align-items: center;
+    gap: 4px;
   }
 
   .grid-two {

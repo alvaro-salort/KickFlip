@@ -2,6 +2,7 @@
   import { onDestroy } from 'svelte';
   import NavIcon from '../components/NavIcon.svelte';
   import { api } from '../lib/api';
+  import { checklist } from '../lib/checklist.svelte';
   import type {
     AppConfig,
     KickStatusSnapshot,
@@ -27,7 +28,7 @@
     music: MusicSnapshot | null;
     overlayBaseUrl: string;
     onNavigate: (tab: NavTarget) => void;
-    onNotify: (msg: string) => void;
+    onNotify: (msg: string, kind?: 'success' | 'error' | 'info') => void;
   }
 
   let { config, status, labels, music, overlayBaseUrl, onNavigate, onNotify }: Props = $props();
@@ -44,6 +45,46 @@
   const tok = $derived(encodeURIComponent(config.overlayToken));
   const activeAlertsCount = $derived(config.alerts.filter((a) => a.enabled).length);
   const activeCommandsCount = $derived(config.chatbot.commands.filter((c) => c.enabled).length);
+
+  const connected = $derived(status.state === 'connected');
+  const sessionReady = $derived(status.streamerSession.loggedIn || status.botSession.loggedIn);
+  const voiceReady = $derived(config.tts.enabled);
+  const alertsReady = $derived(!config.overlays.alertsPaused && activeAlertsCount > 0);
+  const musicReady = $derived(config.music.smtcEnabled || config.music.requestsEnabled);
+
+  const steps = $derived([
+    {
+      id: 'channel',
+      label: 'Conectar tu canal',
+      hint: connected ? `@${status.channelSlug}` : 'Falta',
+      done: connected,
+      page: 'settings' as NavTarget
+    },
+    {
+      id: 'alert',
+      label: 'Probar una alerta',
+      hint: checklist.flags.alertTested ? 'Hecho' : 'Falta',
+      done: Boolean(checklist.flags.alertTested),
+      page: 'alerts' as NavTarget
+    },
+    {
+      id: 'voice',
+      label: 'Elegir tu voz',
+      hint: checklist.flags.voiceChosen ? 'Hecho' : 'Falta',
+      done: Boolean(checklist.flags.voiceChosen),
+      page: 'tts' as NavTarget
+    },
+    {
+      id: 'obs',
+      label: 'Chat en OBS',
+      hint: checklist.flags.obsCopied ? 'Hecho' : 'Falta',
+      done: Boolean(checklist.flags.obsCopied),
+      page: 'overlays' as NavTarget
+    }
+  ]);
+
+  const doneCount = $derived(steps.filter((step) => step.done).length);
+  const checklistDone = $derived(doneCount === steps.length);
 
   const obsLinks = $derived([
     {
@@ -66,13 +107,14 @@
   async function copyLink(url: string): Promise<void> {
     try {
       await navigator.clipboard.writeText(url);
+      checklist.mark('obsCopied');
       onNotify('Enlace copiado para OBS');
     } catch (err) {
-      onNotify(String(err));
+      onNotify(String(err), 'error');
     }
   }
 
-  async function triggerTest(kind: 'follow' | 'kicks', msg: string): Promise<void> {
+  async function triggerTest(kind: 'follow' | 'kicks'): Promise<void> {
     if (testing) return;
     testing = true;
     if (testTimer) clearTimeout(testTimer);
@@ -82,20 +124,21 @@
     }, 3000);
     try {
       await api.triggerQuickTestEvent(kind);
-      onNotify(msg);
+      checklist.mark('alertTested');
+      onNotify(kind === 'follow' ? 'Alerta Follow enviada' : 'Alerta Kicks enviada');
     } catch (err) {
       if (testTimer) {
         clearTimeout(testTimer);
         testTimer = null;
       }
       testing = false;
-      onNotify(String(err));
+      onNotify(String(err), 'error');
     }
   }
 </script>
 
 <div class="home-wrap">
-  <section class="hero">
+  <section class="hero" data-search="home-top">
     <h1>
       Bienvenido a KickFlip{status.channelSlug ? `, ${status.channelSlug}` : ''}
     </h1>
@@ -105,88 +148,171 @@
     <section class="col-left">
       <div class="col-head">
         <h2>Tu KickFlip de un vistazo</h2>
-        <span class="muted tabular">{activeAlertsCount + activeCommandsCount} reglas activas</span>
       </div>
 
       <div class="glance-card">
-        <button type="button" class="glance-row" onclick={() => onNavigate('settings')}>
+        <div class="setup-strip" class:is-complete={checklistDone}>
+          {#if checklistDone}
+            <div class="setup-done">
+              <span class="setup-mark is-done"><NavIcon name="check" size={12} /></span>
+              <span>Todo listo para salir en vivo</span>
+            </div>
+          {:else}
+            <div class="setup-head">
+              <span class="setup-title">Puesta en marcha</span>
+              <span class="setup-count">{doneCount} de {steps.length}</span>
+              <span class="setup-progress" aria-hidden="true">
+                <span style={`width: ${(doneCount / steps.length) * 100}%`}></span>
+              </span>
+            </div>
+            <div class="setup-steps">
+              {#each steps as step (step.id)}
+                <button
+                  type="button"
+                  class="setup-step"
+                  class:is-done={step.done}
+                  aria-label={`Ir a ${step.label}`}
+                  onclick={() => onNavigate(step.page)}
+                >
+                  <span class="setup-mark" class:is-done={step.done}>
+                    {#if step.done}<NavIcon name="check" size={11} />{/if}
+                  </span>
+                  <span class="setup-label">{step.label}</span>
+                </button>
+              {/each}
+            </div>
+          {/if}
+        </div>
+
+        <button
+          type="button"
+          class="glance-row"
+          class:is-ready={sessionReady}
+          class:is-off={!sessionReady}
+          onclick={() => onNavigate('settings')}
+        >
           <div class="row-left">
-            <span class="row-icon is-accent"><NavIcon name="shield" size={18} /></span>
-            <div>
+            <span class="row-icon"><NavIcon name="shield" size={18} /></span>
+            <div class="row-body">
               <h3>Sesiones de Kick</h3>
               <p class="muted">
                 {status.streamerSession.loggedIn
                   ? `Streamer conectado (@${status.streamerSession.username})${status.botSession.loggedIn ? ` · Bot @${status.botSession.username}` : ''}`
-                  : 'Conecta tu cuenta en Ajustes para enviar mensajes y moderar.'}
+                  : 'Conectá tu cuenta para enviar mensajes y moderar.'}
               </p>
             </div>
           </div>
+          <span class="state-pill" class:is-ready={sessionReady} class:is-off={!sessionReady}>
+            {sessionReady ? 'Conectada' : 'Opcional'}
+          </span>
           <NavIcon name="chevronRight" size={18} />
         </button>
 
-        <button type="button" class="glance-row" onclick={() => onNavigate('tts')}>
+        <button
+          type="button"
+          class="glance-row"
+          class:is-ready={voiceReady}
+          class:is-off={!voiceReady}
+          onclick={() => onNavigate('tts')}
+        >
           <div class="row-left">
-            <span class="row-icon is-accent">
-              <NavIcon name="volume2" size={18} />
-            </span>
-            <div>
+            <span class="row-icon"><NavIcon name="volume2" size={18} /></span>
+            <div class="row-body">
               <h3>Voz TTS ({config.tts.provider === 'fishAudio' ? 'Fish Audio' : config.tts.provider === 'edgeNeural' ? 'Edge Neural' : 'Sistema'})</h3>
               <p class="muted">
                 {config.tts.enabled ? 'Lectura de chat y alertas lista para salir en vivo.' : 'TTS desactivado en este momento.'}
               </p>
             </div>
           </div>
+          <span class="state-pill" class:is-ready={voiceReady} class:is-off={!voiceReady}>
+            {voiceReady ? 'Activo' : 'Apagado'}
+          </span>
           <NavIcon name="chevronRight" size={18} />
         </button>
 
-        <button type="button" class="glance-row" onclick={() => onNavigate('alerts')}>
+        <button
+          type="button"
+          class="glance-row"
+          class:is-ready={alertsReady}
+          class:needs-attention={!alertsReady}
+          onclick={() => onNavigate('alerts')}
+        >
           <div class="row-left">
-            <span class="row-icon is-accent"><NavIcon name="bell" size={18} /></span>
-            <div>
+            <span class="row-icon"><NavIcon name="bell" size={18} /></span>
+            <div class="row-body">
               <h3>Alertas visuales y sonoras</h3>
               <p class="muted tabular">
                 {activeAlertsCount} regla(s) activas · {config.overlays.alertsPaused ? 'Pausadas' : 'Escuchando en vivo'}
               </p>
             </div>
           </div>
+          {#if !alertsReady}
+            <span class="state-pill is-warn">{config.overlays.alertsPaused ? 'Pausadas' : 'Falta'}</span>
+          {:else}
+            <span class="state-pill is-ready">Activa</span>
+          {/if}
           <NavIcon name="chevronRight" size={18} />
         </button>
 
-        <button type="button" class="glance-row" onclick={() => onNavigate('chatbot')}>
+        <button
+          type="button"
+          class="glance-row"
+          class:is-ready={config.chatbot.enabled}
+          class:is-off={!config.chatbot.enabled}
+          onclick={() => onNavigate('chatbot')}
+        >
           <div class="row-left">
-            <span class="row-icon is-accent"><NavIcon name="bot" size={18} /></span>
-            <div>
+            <span class="row-icon"><NavIcon name="bot" size={18} /></span>
+            <div class="row-body">
               <h3>Chatbot y Timers</h3>
               <p class="muted tabular">
                 {activeCommandsCount} comando(s) activos · {config.chatbot.timers.filter((tm) => tm.enabled).length} timer(s)
               </p>
             </div>
           </div>
+          <span class="state-pill" class:is-ready={config.chatbot.enabled} class:is-off={!config.chatbot.enabled}>
+            {config.chatbot.enabled ? 'Activo' : 'Apagado'}
+          </span>
           <NavIcon name="chevronRight" size={18} />
         </button>
 
-        <button type="button" class="glance-row" onclick={() => onNavigate('automod')}>
+        <button
+          type="button"
+          class="glance-row"
+          class:is-ready={config.automod.enabled}
+          class:is-off={!config.automod.enabled}
+          onclick={() => onNavigate('automod')}
+        >
           <div class="row-left">
-            <span class="row-icon is-accent"><NavIcon name="shield" size={18} /></span>
-            <div>
+            <span class="row-icon"><NavIcon name="shield" size={18} /></span>
+            <div class="row-body">
               <h3>Automoderación</h3>
               <p class="muted">
                 {config.automod.enabled ? 'Protección activa contra spam, enlaces y palabras.' : 'Filtros en pausa.'}
               </p>
             </div>
           </div>
+          <span class="state-pill" class:is-ready={config.automod.enabled} class:is-off={!config.automod.enabled}>
+            {config.automod.enabled ? 'Activo' : 'Apagado'}
+          </span>
           <NavIcon name="chevronRight" size={18} />
         </button>
 
-        <button type="button" class="glance-row" onclick={() => onNavigate('music')}>
+        <button
+          type="button"
+          class="glance-row"
+          class:is-ready={musicReady}
+          class:is-off={!musicReady}
+          onclick={() => onNavigate('music')}
+        >
           <div class="row-left">
-            <span class="row-icon is-accent"><NavIcon name="music" size={18} /></span>
-            <div>
+            <span class="row-icon"><NavIcon name="music" size={18} /></span>
+            <div class="row-body">
               <h3>Música y Song Requests</h3>
               <p class="muted">
                 {#if music?.activeOverlay.active}
                   Sonando: {music.activeOverlay.title}
-                {:else if config.music.smtcEnabled || config.music.requestsEnabled}
+                {:else if musicReady}
                   Detección automática y cola !sr listos.
                 {:else}
                   Desactivado.
@@ -194,6 +320,9 @@
               </p>
             </div>
           </div>
+          <span class="state-pill" class:is-ready={musicReady} class:is-off={!musicReady}>
+            {musicReady ? 'Activo' : 'Apagado'}
+          </span>
           <NavIcon name="chevronRight" size={18} />
         </button>
       </div>
@@ -201,23 +330,26 @@
 
     <div class="col-right">
       <section class="stack-block">
-        <h2>Sesión actual</h2>
+        <div class="block-head">
+          <h2>Sesión actual</h2>
+          {#if !connected}<span class="state-pill is-off">Sin conexión</span>{/if}
+        </div>
         <div class="glance-card">
           <div class="metric-row">
             <span class="muted">Espectadores</span>
-            <strong class="tabular">{status.viewers}</strong>
+            <strong class="tabular">{connected ? status.viewers : '—'}</strong>
           </div>
           <div class="metric-row">
             <span class="muted">Seguidores del canal</span>
-            <strong class="tabular">{Math.max(status.followers, labels.followers)}</strong>
+            <strong class="tabular">{connected ? Math.max(status.followers, labels.followers) : '—'}</strong>
           </div>
           <div class="metric-row">
             <span class="muted">Subs en esta sesión</span>
-            <strong class="tabular">{labels.subsSession}</strong>
+            <strong class="tabular">{connected ? labels.subsSession : '—'}</strong>
           </div>
           <div class="metric-row">
             <span class="muted">Kicks en esta sesión</span>
-            <strong class="tabular">{labels.kicksSession}</strong>
+            <strong class="tabular">{connected ? labels.kicksSession : '—'}</strong>
           </div>
         </div>
         <div class="quick-tests">
@@ -225,19 +357,22 @@
             type="button"
             class="btn btn-secondary"
             disabled={testing}
-            onclick={() => triggerTest('follow', 'Alerta Follow enviada')}
+            onclick={() => triggerTest('follow')}
           >
+            <NavIcon name="play" size={14} />
             Probar Follow
           </button>
           <button
             type="button"
             class="btn btn-secondary"
             disabled={testing}
-            onclick={() => triggerTest('kicks', 'Alerta Kicks enviada')}
+            onclick={() => triggerTest('kicks')}
           >
+            <NavIcon name="play" size={14} />
             Probar Kicks
           </button>
         </div>
+        <p class="muted quick-note">Se ven en tu overlay de OBS.</p>
       </section>
 
       <section class="stack-block">
@@ -279,6 +414,115 @@
     align-items: center;
   }
 
+  /* Puesta en marcha dentro del panel de vistazo */
+  .setup-strip {
+    padding: 11px 16px 12px;
+    border-bottom: 1px solid var(--border-subtle);
+    background-color: var(--bg-surface-low);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .setup-strip.is-complete {
+    padding: 12px 16px;
+  }
+
+  .setup-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .setup-title {
+    font-size: var(--text-sm);
+    font-weight: 700;
+    color: var(--text-primary);
+  }
+
+  .setup-count {
+    font-size: 0.75rem;
+    color: var(--text-secondary);
+    margin-left: auto;
+    white-space: nowrap;
+  }
+
+  .setup-progress {
+    width: 84px;
+    height: 4px;
+    border-radius: 999px;
+    background-color: var(--bg-elevated);
+    overflow: hidden;
+    flex-shrink: 0;
+  }
+
+  .setup-progress span {
+    display: block;
+    height: 100%;
+    background-color: var(--accent-success);
+    border-radius: 999px;
+    transition: width var(--dur-med) var(--ease-state);
+  }
+
+  .setup-steps {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+    gap: 4px 8px;
+  }
+
+  .setup-step {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 4px 6px;
+    margin-left: -6px;
+    border-radius: var(--radius-sm);
+    color: var(--text-primary);
+    text-align: left;
+    font-size: var(--text-sm);
+    min-width: 0;
+    transition: background-color var(--dur-fast) var(--ease-state);
+  }
+
+  .setup-step:hover {
+    background-color: var(--bg-elevated);
+  }
+
+  .setup-step.is-done {
+    color: var(--text-secondary);
+  }
+
+  .setup-mark {
+    width: 17px;
+    height: 17px;
+    border-radius: 50%;
+    border: 1px solid var(--border-strong);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    color: var(--on-secondary-container);
+  }
+
+  .setup-mark.is-done {
+    background-color: var(--secondary-container);
+    border-color: var(--secondary-container);
+  }
+
+  .setup-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .setup-done {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: var(--text-sm);
+    font-weight: 600;
+  }
+
   .home-grid {
     margin-top: clamp(44px, 11vh, 112px);
     display: grid;
@@ -305,11 +549,13 @@
     gap: 16px;
   }
 
-  .col-head {
+  .col-head,
+  .block-head {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     justify-content: space-between;
     gap: 12px;
+    min-height: 26px;
   }
 
   .glance-card {
@@ -325,7 +571,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 14px;
+    gap: 12px;
     text-align: left;
     border-bottom: 1px solid var(--border-subtle);
     transition: background-color var(--dur-fast) var(--ease-state);
@@ -344,6 +590,14 @@
     align-items: center;
     gap: 12px;
     min-width: 0;
+    flex: 1;
+  }
+
+  .row-body {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
   }
 
   .row-icon {
@@ -352,8 +606,17 @@
     color: var(--text-secondary);
   }
 
-  .row-icon.is-accent {
-    color: var(--kick-neon);
+  .glance-row.needs-attention .row-icon {
+    color: var(--accent-warn);
+  }
+
+  .glance-row.is-off .row-icon {
+    color: var(--text-muted);
+  }
+
+  .glance-row.needs-attention {
+    border-left: 3px solid var(--accent-warn);
+    padding-left: 13px;
   }
 
   .metric-row {
@@ -371,6 +634,10 @@
   .quick-tests {
     display: flex;
     gap: 8px;
+  }
+
+  .quick-note {
+    margin-top: -4px;
   }
 
   .links-stack {

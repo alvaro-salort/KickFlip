@@ -41,8 +41,9 @@
     "tauri": "tauri"
   },
   "dependencies": {
-    "@fontsource-variable/bricolage-grotesque": "^5.1.0",
-    "@fontsource-variable/space-grotesk": "^5.1.0",
+    "@fontsource-variable/commissioner": "^5.3.0",
+    "@fontsource-variable/red-hat-display": "^5.3.0",
+    "@fontsource-variable/spline-sans-mono": "^5.3.0",
     "@tauri-apps/api": "^2.2.0",
     "@tauri-apps/plugin-dialog": "^2.2.0",
     "@tauri-apps/plugin-opener": "^2.2.0",

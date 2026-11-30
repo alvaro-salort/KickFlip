@@ -1,8 +1,13 @@
-<script lang="ts">
+﻿<script lang="ts">
   import { onDestroy, onMount, untrack } from 'svelte';
   import { openUrl } from '@tauri-apps/plugin-opener';
   import NavIcon from '../components/NavIcon.svelte';
+  import HelpTip from '../components/HelpTip.svelte';
+  import SaveBadge from '../components/SaveBadge.svelte';
   import { api } from '../lib/api';
+  import { bindAutosave, createAutosave } from '../lib/autosave.svelte';
+  import { checklist } from '../lib/checklist.svelte';
+  import { uiMode } from '../lib/uiMode.svelte';
   import { t } from '../lib/i18n';
   import type {
     AppConfig,
@@ -19,7 +24,7 @@
     config: AppConfig;
     ttsStatus: TtsStatus;
     onSave: (next: AppConfig) => Promise<boolean>;
-    onNotify: (msg: string) => void;
+    onNotify: (msg: string, kind?: 'success' | 'error' | 'info') => void;
   }
 
   let { config, ttsStatus, onSave, onNotify }: Props = $props();
@@ -33,6 +38,21 @@
   let testVoiceTimer: ReturnType<typeof setTimeout> | null = null;
   let voiceSearchTimer: ReturnType<typeof setTimeout> | null = null;
   let voiceReqSeq = 0;
+
+  const saver = createAutosave(saveTts);
+  const onField = bindAutosave(saver);
+
+  const activeVoiceId = $derived(
+    tts.provider === 'fishAudio' ? tts.fishVoiceId : tts.edgeVoiceId
+  );
+
+  const providerLabel = $derived(
+    tts.provider === 'fishAudio'
+      ? 'Fish Audio'
+      : tts.provider === 'edgeNeural'
+        ? 'Edge Neural'
+        : 'Voz del sistema'
+  );
 
   function finishVoiceTest(): void {
     if (testVoiceTimer) {
@@ -51,7 +71,7 @@
       }
     } catch (err) {
       if (seq === voiceReqSeq) {
-        onNotify(String(err));
+        onNotify(String(err), 'error');
       }
     }
   }
@@ -73,7 +93,7 @@
       }
     } catch (err) {
       keyMessage = String(err);
-      onNotify(String(err));
+      onNotify(String(err), 'error');
     }
   }
 
@@ -91,14 +111,17 @@
     snap.minKicks = Math.max(0, Math.round(Number(snap.minKicks) || 0));
     snap.maxChars = Math.min(500, Math.max(20, Math.round(Number(snap.maxChars) || 180)));
     snap.maxQueueSize = Math.min(50, Math.max(1, Math.round(Number(snap.maxQueueSize) || 8)));
-    tts = snap;
     return await onSave({ ...$state.snapshot(config), tts: snap });
   }
 
   async function testVoice(): Promise<void> {
     if (testingVoice) return;
     if (ttsStatus.muted) {
-      onNotify('El TTS está silenciado — activalo arriba para escuchar la prueba');
+      onNotify('La voz está silenciada. Prendela arriba para escucharla.', 'error');
+      return;
+    }
+    if (!tts.enabled) {
+      onNotify('La voz está apagada. Prendela para escuchar la prueba.', 'error');
       return;
     }
     testingVoice = true;
@@ -111,21 +134,25 @@
         return;
       }
       await api.testTtsVoice(testText);
+      checklist.mark('voiceChosen');
       onNotify('Prueba de voz enviada');
     } catch (err) {
       finishVoiceTest();
-      onNotify(String(err));
+      onNotify(String(err), 'error');
     }
   }
 
   function selectVoice(id: string): void {
     if (tts.provider === 'fishAudio') tts.fishVoiceId = id;
     else if (tts.provider === 'edgeNeural') tts.edgeVoiceId = id;
+    checklist.mark('voiceChosen');
+    saver.schedule();
   }
 
-  const activeVoiceId = $derived(
-    tts.provider === 'fishAudio' ? tts.fishVoiceId : tts.edgeVoiceId
-  );
+  function playVoice(id: string): void {
+    selectVoice(id);
+    void testVoice();
+  }
 
   onMount(() => {
     loadVoices();
@@ -142,30 +169,41 @@
   });
 </script>
 
-<section class="view">
+<section class="view" oninput={onField} onchange={onField}>
   <div class="view-header">
-    <div>
+    <div class="title-line">
       <h1>{t('tts.title')}</h1>
-      <p class="muted">{t('tts.subtitle')}</p>
+      <HelpTip
+        text="KickFlip puede leer en voz alta lo que escribe el chat y tus alertas. Elegí una voz y probala."
+        align="left" guideId="voz"
+      />
     </div>
-    <button type="button" class="btn btn-primary" onclick={saveTts}>Guardar TTS</button>
+    <SaveBadge state={saver.state} />
   </div>
 
   <div class="grid-two" class:is-expanded={showAdvanced}>
     <div class="panel">
       <div class="form-stack">
-        <label class="switch">
-          <input type="checkbox" bind:checked={tts.enabled} />
-          <span>TTS habilitado</span>
-        </label>
+        <div class="switch-row" data-search="voz-habilitado">
+          <label class="switch">
+            <input type="checkbox" bind:checked={tts.enabled} />
+            <span>Leer en voz alta</span>
+          </label>
+          <span class="state-pill" class:is-ready={tts.enabled} class:is-off={!tts.enabled}>
+            {tts.enabled ? 'Activa' : 'Apagada'}
+          </span>
+        </div>
 
-        <label class="field">
-          <span class="muted">Motor de voz</span>
-          <select
-            class="select"
-            bind:value={tts.provider as TtsProvider}
-            onchange={loadVoices}
-          >
+        <label class="field" data-search="voz-voz">
+          <span class="muted label-with-help">
+            Voz
+            <HelpTip
+              text="Edge Neural es gratis y no necesita clave. Fish Audio usa tu propia clave gratuita."
+              example="Elegí una voz del catálogo →"
+              guideId="voz"
+            />
+          </span>
+          <select class="select" bind:value={tts.provider as TtsProvider} onchange={loadVoices}>
             <option value="edgeNeural">{t('tts.providerEdge')}</option>
             <option value="fishAudio">{t('tts.providerFish')}</option>
             <option value="webSpeech">{t('tts.providerWebSpeech')}</option>
@@ -177,7 +215,7 @@
             <div class="label-between">
               <span class="muted">{t('tts.apiKeyLabel')}</span>
               <button type="button" class="subtle-link" onclick={openFishKeys}>
-                <span>Conseguir API key gratis</span>
+                <span>Conseguir clave gratis</span>
                 <NavIcon name="externalLink" size={13} />
               </button>
             </div>
@@ -186,7 +224,7 @@
                 class="input"
                 type="password"
                 bind:value={tts.fishApiKey}
-                placeholder="Pegá tu API key gratuita de fish.audio"
+                placeholder="Pegá tu clave de fish.audio"
               />
               <button type="button" class="btn btn-secondary shrink-btn" onclick={validateFish}>
                 {t('tts.validateKey')}
@@ -198,13 +236,13 @@
           </div>
         {/if}
 
-        <label class="field">
-          <span class="muted">Cuándo leer</span>
+        <label class="field" data-search="voz-cuando">
+          <span class="muted">Qué leer</span>
           <select class="select" bind:value={tts.triggerMode as TtsTriggerMode}>
-            <option value="commandOnly">Solo comando (!tts)</option>
+            <option value="commandOnly">Solo cuando escriben !tts</option>
             <option value="allChat">Todo el chat</option>
-            <option value="kicksMin">Kicks mínimos</option>
-            <option value="rewardMatch">Canje de puntos</option>
+            <option value="kicksMin">Solo desde cierta cantidad de Kicks</option>
+            <option value="rewardMatch">Solo canjes de puntos</option>
           </select>
         </label>
 
@@ -226,69 +264,100 @@
         {/if}
 
         <div class="two-cols">
-          <label class="field">
+          <label class="field" data-search="voz-velocidad">
             <span class="muted">Velocidad ({tts.speed.toFixed(1)}x)</span>
-            <input type="range" min="0.6" max="1.8" step="0.1" bind:value={tts.speed} />
+            <input
+              type="range"
+              min="0.6"
+              max="1.8"
+              step="0.1"
+              bind:value={tts.speed}
+              aria-label="Velocidad"
+              style={`--pct: ${Math.round(((tts.speed - 0.6) / 1.2) * 100)}%`}
+            />
+            <span class="range-hint"><span>Más lento</span><span>Más rápido</span></span>
           </label>
-          <label class="field">
+          <label class="field" data-search="voz-volumen">
             <span class="muted">Volumen ({Math.round(tts.volume * 100)}%)</span>
-            <input type="range" min="0.1" max="1" step="0.05" bind:value={tts.volume} />
+            <input
+              type="range"
+              min="0.1"
+              max="1"
+              step="0.05"
+              bind:value={tts.volume}
+              aria-label="Volumen"
+              style={`--pct: ${Math.round(((tts.volume - 0.1) / 0.9) * 100)}%`}
+            />
+            <span class="range-hint"><span>Bajo</span><span>Alto</span></span>
           </label>
         </div>
 
-        <div>
-          <button
-            type="button"
-            class="advanced-toggle"
-            class:is-open={showAdvanced}
-            onclick={() => (showAdvanced = !showAdvanced)}
-            aria-expanded={showAdvanced}
-          >
-            <span class="chev"><NavIcon name="chevronDown" size={16} /></span>
-            <span>Opciones avanzadas</span>
-          </button>
+        {#if !uiMode.simple}
+          <div>
+            <button
+              type="button"
+              class="advanced-toggle"
+              class:is-open={showAdvanced}
+              onclick={() => (showAdvanced = !showAdvanced)}
+              aria-expanded={showAdvanced}
+            >
+              <span class="chev"><NavIcon name="chevronDown" size={16} /></span>
+              <span>Más opciones de voz</span>
+            </button>
 
-          {#if showAdvanced}
-            <div class="advanced-box">
-              <div class="two-cols">
-                <label class="field">
-                  <span class="muted">Rol mínimo</span>
-                  <select class="select" bind:value={tts.minRole as ChatRole}>
-                    <option value="everyone">Cualquier usuario</option>
-                    <option value="follower">Seguidores</option>
-                    <option value="subscriber">Suscriptores</option>
-                    <option value="vip">VIPs</option>
-                    <option value="moderator">Moderadores</option>
-                  </select>
-                </label>
+            {#if showAdvanced}
+              <div class="advanced-box">
+                <div class="two-cols">
+                  <label class="field">
+                    <span class="muted">Quién puede usarla</span>
+                    <select class="select" bind:value={tts.minRole as ChatRole}>
+                      <option value="everyone">Cualquier usuario</option>
+                      <option value="follower">Seguidores</option>
+                      <option value="subscriber">Suscriptores</option>
+                      <option value="vip">VIPs</option>
+                      <option value="moderator">Moderadores</option>
+                    </select>
+                  </label>
 
-                <label class="field">
-                  <span class="muted">Salida de audio</span>
-                  <select class="select" bind:value={tts.outputTarget as TtsAudioOutput}>
-                    <option value="overlayOnly">Solo Overlay OBS</option>
-                    <option value="appOnly">Solo App local</option>
-                    <option value="overlayAndApp">Ambos (suena doble si OBS captura el audio de la PC)</option>
-                  </select>
-                </label>
+                  <label class="field">
+                    <span class="muted">Dónde suena</span>
+                    <select class="select" bind:value={tts.outputTarget as TtsAudioOutput}>
+                      <option value="overlayOnly">Solo en el overlay de OBS</option>
+                      <option value="appOnly">Solo en la app</option>
+                      <option value="overlayAndApp">En los dos (puede sonar doble)</option>
+                    </select>
+                  </label>
+                </div>
+
+                <div class="two-cols">
+                  <label class="switch">
+                    <input type="checkbox" bind:checked={tts.readUsername} />
+                    <span>Decir quién lo escribió</span>
+                  </label>
+                  <label class="switch">
+                    <input type="checkbox" bind:checked={tts.antiSpam} />
+                    <span>Filtrar spam</span>
+                  </label>
+                </div>
+
+                <div class="two-cols">
+                  <label class="field">
+                    <span class="muted">Máximo de caracteres</span>
+                    <input class="input tabular" type="number" min="20" max="500" bind:value={tts.maxChars} />
+                  </label>
+                  <label class="field">
+                    <span class="muted">Tamaño máximo de la cola</span>
+                    <input class="input tabular" type="number" min="1" max="50" bind:value={tts.maxQueueSize} />
+                  </label>
+                </div>
               </div>
-
-              <div class="two-cols">
-                <label class="switch">
-                  <input type="checkbox" bind:checked={tts.readUsername} />
-                  <span>Leer usuario</span>
-                </label>
-                <label class="switch">
-                  <input type="checkbox" bind:checked={tts.antiSpam} />
-                  <span>Filtro anti-spam</span>
-                </label>
-              </div>
-            </div>
-          {/if}
-        </div>
+            {/if}
+          </div>
+        {/if}
 
         <div class="row-divider">
           <div class="inline-row">
-            <input class="input" type="text" bind:value={testText} />
+            <input class="input" type="text" bind:value={testText} data-no-save aria-label="Texto de prueba" />
             <button type="button" class="btn btn-secondary shrink-btn" disabled={testingVoice} onclick={testVoice}>
               {testingVoice ? 'Probando...' : t('tts.testVoice')}
             </button>
@@ -307,24 +376,32 @@
             bind:value={voiceQuery}
             placeholder={t('tts.searchVoices')}
             oninput={scheduleLoadVoices}
+            data-no-save
+            aria-label="Buscar voces"
           />
         </div>
       </div>
 
-      <ul class="voice-list">
+      <p class="muted provider-line">Voces de {providerLabel}.</p>
+
+      <ul class="voice-list" data-search="voz-catalogo">
         {#each voices as voice (voice.id)}
-          <li>
-            <button
-              type="button"
-              class="voice-item"
-              class:is-selected={activeVoiceId === voice.id}
-              onclick={() => selectVoice(voice.id)}
-            >
-              <div>
+          <li class="voice-item" class:is-selected={activeVoiceId === voice.id}>
+            <button type="button" class="voice-main" onclick={() => selectVoice(voice.id)}>
+              <div class="voice-text">
                 <strong>{voice.name}</strong>
                 <div class="muted">{voice.description}</div>
               </div>
-              <span class="muted">{voice.languages.join(', ')}</span>
+              <span class="muted voice-lang">{voice.languages.join(', ')}</span>
+            </button>
+            <button
+              type="button"
+              class="icon-btn voice-play"
+              aria-label={`Escuchar ${voice.name}`}
+              title="Escuchar"
+              onclick={() => playVoice(voice.id)}
+            >
+              <NavIcon name="play" size={15} />
             </button>
           </li>
         {/each}
@@ -336,19 +413,25 @@
           <button
             type="button"
             class="btn btn-secondary"
-            onclick={() => api.skipTtsCurrent().catch((err) => onNotify(String(err)))}
+            disabled={ttsStatus.queue.length === 0}
+            onclick={() => api.skipTtsCurrent().catch((err) => onNotify(String(err), 'error'))}
           >
             {t('tts.skip')}
           </button>
           <button
             type="button"
             class="btn btn-danger"
-            onclick={() => api.clearTtsQueue().catch((err) => onNotify(String(err)))}
+            disabled={ttsStatus.queue.length === 0}
+            onclick={() => api.clearTtsQueue().catch((err) => onNotify(String(err), 'error'))}
           >
             {t('tts.clearQueue')}
           </button>
         </div>
       </div>
+
+      {#if ttsStatus.queue.length === 0}
+        <p class="muted queue-empty">No hay mensajes esperando para leerse.</p>
+      {/if}
     </div>
   </div>
 </section>
@@ -364,11 +447,30 @@
   .view-header,
   .list-head,
   .queue-head,
-  .label-between {
+  .label-between,
+  .switch-row {
     display: flex;
     justify-content: space-between;
     align-items: center;
     gap: 12px;
+  }
+
+  .title-line {
+    display: flex;
+    align-items: center;
+  }
+
+  .switch-row {
+    justify-content: flex-start;
+  }
+
+  .switch-row .state-pill {
+    margin-left: auto;
+  }
+
+  .label-with-help {
+    display: inline-flex;
+    align-items: center;
   }
 
   .grid-two {
@@ -413,9 +515,21 @@
     flex-shrink: 0;
   }
 
+  .range-hint {
+    display: flex;
+    justify-content: space-between;
+    font-size: 0.6875rem;
+    color: var(--text-muted);
+    margin-top: -4px;
+  }
+
+  .provider-line {
+    margin: 8px 0 0;
+  }
+
   .voice-list {
     list-style: none;
-    margin: 12px 0 0;
+    margin: 10px 0 0;
     padding: 0;
     display: flex;
     flex-direction: column;
@@ -426,20 +540,60 @@
   }
 
   .voice-item {
-    width: 100%;
+    display: flex;
+    align-items: stretch;
+    gap: 6px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background-color: var(--bg-asphalt);
+    overflow: hidden;
+  }
+
+  .voice-item.is-selected {
+    border-color: var(--kick-neon);
+    background-color: var(--bg-elevated);
+  }
+
+  .voice-main {
+    flex: 1;
+    min-width: 0;
     display: flex;
     justify-content: space-between;
     align-items: center;
     gap: 10px;
     padding: 10px 12px;
-    border-radius: var(--radius-sm);
-    background-color: var(--bg-asphalt);
-    border: 1px solid var(--border-subtle);
     text-align: left;
+    color: var(--text-primary);
   }
 
-  .voice-item.is-selected {
-    border-color: var(--kick-neon);
-    background-color: var(--kick-neon-dim);
+  .voice-text {
+    min-width: 0;
+  }
+
+  .voice-lang {
+    flex-shrink: 0;
+    font-size: 0.75rem;
+  }
+
+  .icon-btn {
+    width: 40px;
+    border-radius: 0;
+    border: none;
+    border-left: 1px solid var(--border-subtle);
+    background-color: transparent;
+    color: var(--text-secondary);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .icon-btn:hover {
+    background-color: var(--bg-elevated);
+    color: var(--kick-neon);
+  }
+
+  .queue-empty {
+    margin: 10px 0 0;
   }
 </style>

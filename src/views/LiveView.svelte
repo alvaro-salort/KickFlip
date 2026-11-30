@@ -1,5 +1,6 @@
-<script lang="ts">
+﻿<script lang="ts">
   import { onDestroy } from 'svelte';
+  import NavIcon from '../components/NavIcon.svelte';
   import { api } from '../lib/api';
   import { emoteImageUrl, parseKickEmotes } from '../lib/emotes';
   import { t } from '../lib/i18n';
@@ -8,10 +9,11 @@
   interface Props {
     events: KickEvent[];
     status: KickStatusSnapshot;
-    onNotify: (msg: string) => void;
+    onNotify: (msg: string, kind?: 'success' | 'error' | 'info') => void;
+    onNavigate: (tab: 'settings') => void;
   }
 
-  let { events, status, onNotify }: Props = $props();
+  let { events, status, onNotify, onNavigate }: Props = $props();
   let filter = $state<'all' | 'chat' | 'events'>('all');
   let chatDraft = $state('');
   let testing = $state(false);
@@ -75,7 +77,7 @@
         testTimer = null;
       }
       testing = false;
-      onNotify(String(err));
+      onNotify(String(err), 'error');
     }
   }
 
@@ -87,7 +89,7 @@
       await api.sendKickChat(msg);
       chatDraft = '';
     } catch (err) {
-      onNotify(String(err));
+      onNotify(String(err), 'error');
     }
   }
 
@@ -96,7 +98,7 @@
       await api.deleteKickMessage(id);
       onNotify('Mensaje eliminado');
     } catch (err) {
-      onNotify(String(err));
+      onNotify(String(err), 'error');
     }
   }
 
@@ -105,7 +107,7 @@
       await api.timeoutKickUser(username, 5);
       onNotify(`Timeout de 5m aplicado a @${username}`);
     } catch (err) {
-      onNotify(String(err));
+      onNotify(String(err), 'error');
     }
   }
 </script>
@@ -114,7 +116,6 @@
   <div class="view-header">
     <div>
       <h1>{t('live.title')}</h1>
-      <p class="muted">{t('live.subtitle')}</p>
     </div>
 
     <div class="segmented" role="group" aria-label="Filtrar eventos">
@@ -133,33 +134,44 @@
   <div class="quick-bar panel">
     <div class="quick-meta">
       <strong>{status.channelSlug ? `@${status.channelSlug}` : 'Sin canal seleccionado'}</strong>
-      <span class="muted">
-        {#if status.title}
-          {status.title} {status.category ? `· ${status.category}` : ''}
-        {:else}
-          Pruebas instantáneas de alertas y overlays
-        {/if}
-      </span>
+      {#if status.title}
+        <span class="muted">{status.title} {status.category ? `· ${status.category}` : ''}</span>
+      {/if}
     </div>
-    <div class="quick-actions">
-      <button type="button" class="btn btn-secondary" disabled={testing} onclick={() => quickTest('follow')}>
-        {t('live.testFollow')}
-      </button>
-      <button type="button" class="btn btn-secondary" disabled={testing} onclick={() => quickTest('sub')}>
-        {t('live.testSub')}
-      </button>
-      <button type="button" class="btn btn-secondary" disabled={testing} onclick={() => quickTest('kicks')}>
-        {t('live.testKicks')}
-      </button>
-      <button type="button" class="btn btn-secondary" disabled={testing} onclick={() => quickTest('reward')}>
-        {t('live.testReward')}
-      </button>
-    </div>
+
+    <details class="test-menu">
+      <summary class="btn btn-secondary">
+        <NavIcon name="play" size={14} />
+        Probar
+        <NavIcon name="chevronDown" size={14} />
+      </summary>
+      <div class="test-menu-list">
+        <button type="button" disabled={testing} onclick={() => quickTest('follow')}>
+          {t('live.testFollow')}
+        </button>
+        <button type="button" disabled={testing} onclick={() => quickTest('sub')}>
+          {t('live.testSub')}
+        </button>
+        <button type="button" disabled={testing} onclick={() => quickTest('kicks')}>
+          {t('live.testKicks')}
+        </button>
+        <button type="button" disabled={testing} onclick={() => quickTest('reward')}>
+          {t('live.testReward')}
+        </button>
+      </div>
+    </details>
   </div>
 
   <div class="feed panel">
     {#if filteredEvents.length === 0}
-      <p class="muted empty-state">{t('live.empty')}</p>
+      <div class="empty-state">
+        <span class="empty-icon"><NavIcon name="bell" size={24} /></span>
+        <strong>Sin actividad todavía</strong>
+        <p class="muted">Cuando alguien te siga, se suscriba o tire Kicks, va a aparecer acá.</p>
+        <button type="button" class="btn btn-primary" disabled={testing} onclick={() => quickTest('follow')}>
+          Probar una alerta
+        </button>
+      </div>
     {:else}
       <ul class="feed-list">
         {#each filteredEvents as ev (ev.id)}
@@ -219,24 +231,25 @@
       </ul>
     {/if}
 
-    <form class="chat-composer row-divider" onsubmit={sendChat}>
-      <input
-        class="input"
-        type="text"
-        bind:value={chatDraft}
-        placeholder={status.streamerSession.loggedIn || status.botSession.loggedIn
-          ? 'Escribí un mensaje al chat de Kick...'
-          : 'Iniciá sesión en Ajustes para enviar mensajes desde KickFlip'}
-        disabled={!status.streamerSession.loggedIn && !status.botSession.loggedIn}
-      />
-      <button
-        type="submit"
-        class="btn btn-primary"
-        disabled={!status.streamerSession.loggedIn && !status.botSession.loggedIn}
-      >
-        Enviar
-      </button>
-    </form>
+    {#if status.streamerSession.loggedIn || status.botSession.loggedIn}
+      <form class="chat-composer row-divider" onsubmit={sendChat}>
+        <input
+          class="input"
+          type="text"
+          bind:value={chatDraft}
+          placeholder="Escribí un mensaje al chat de Kick..."
+          aria-label="Mensaje para el chat"
+        />
+        <button type="submit" class="btn btn-primary">Enviar</button>
+      </form>
+    {:else}
+      <div class="composer-locked row-divider">
+        <span class="muted">Conectá tu cuenta para escribir en el chat.</span>
+        <button type="button" class="btn btn-secondary" onclick={() => onNavigate('settings')}>
+          Ir a Ajustes
+        </button>
+      </div>
+    {/if}
   </div>
 </section>
 
@@ -277,10 +290,50 @@
     gap: 2px;
   }
 
-  .quick-actions {
+  .test-menu {
+    position: relative;
+  }
+
+  .test-menu summary {
+    list-style: none;
+    cursor: pointer;
+  }
+
+  .test-menu summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .test-menu-list {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 6px);
+    z-index: 40;
+    min-width: 180px;
+    padding: 6px;
+    border-radius: var(--radius-md);
+    background-color: #111b0d;
+    border: 1px solid var(--border-strong);
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.5);
     display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .test-menu-list button {
+    padding: 8px 10px;
+    border-radius: var(--radius-sm);
+    text-align: left;
+    font-size: var(--text-sm);
+    color: var(--text-primary);
+  }
+
+  .test-menu-list button:hover:not(:disabled) {
+    background-color: var(--bg-elevated);
+  }
+
+  .test-menu-list button:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
   }
 
   .feed-list {
@@ -346,14 +399,41 @@
     width: 100%;
     flex: 1;
     display: flex;
+    flex-direction: column;
     align-items: center;
     justify-content: center;
+    gap: 8px;
     padding: 36px 16px;
     text-align: center;
+  }
+
+  .empty-state p {
+    margin: 0;
+    max-width: 340px;
+  }
+
+  .empty-icon {
+    width: 48px;
+    height: 48px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background-color: var(--bg-elevated);
+    color: var(--text-secondary);
+    margin-bottom: 4px;
   }
 
   .chat-composer {
     display: flex;
     gap: 10px;
+  }
+
+  .composer-locked {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
   }
 </style>

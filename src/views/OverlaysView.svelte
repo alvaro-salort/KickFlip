@@ -1,8 +1,15 @@
-<script lang="ts">
+﻿<script lang="ts">
   import { onDestroy, onMount, untrack } from 'svelte';
   import { openUrl } from '@tauri-apps/plugin-opener';
   import NavIcon from '../components/NavIcon.svelte';
+  import HelpTip from '../components/HelpTip.svelte';
+  import SaveBadge from '../components/SaveBadge.svelte';
+  import PreviewState from '../components/PreviewState.svelte';
   import { api } from '../lib/api';
+  import { bindAutosave, createAutosave } from '../lib/autosave.svelte';
+  import { checklist } from '../lib/checklist.svelte';
+  import { overlayHealth, checkOverlayServer } from '../lib/overlayHealth.svelte';
+  import { uiMode } from '../lib/uiMode.svelte';
   import { t } from '../lib/i18n';
   import type { AppConfig, BrbOverlayConfig, OverlaysConfig } from '../lib/types';
 
@@ -47,10 +54,11 @@
     config: AppConfig;
     overlayBaseUrl: string;
     onSave: (next: AppConfig) => Promise<boolean>;
-    onNotify: (msg: string) => void;
+    onNotify: (msg: string, kind?: 'success' | 'error' | 'info') => void;
+    onNavigate: (tab: 'alerts' | 'settings') => void;
   }
 
-  let { config, overlayBaseUrl, onSave, onNotify }: Props = $props();
+  let { config, overlayBaseUrl, onSave, onNotify, onNavigate }: Props = $props();
   let overlays = $state<OverlaysConfig>(
     untrack(() => {
       const snap = $state.snapshot(config.overlays);
@@ -64,12 +72,19 @@
   let selectedLabel = $state('latest_follower');
   let selectedGoal = $state('followers');
   let showUrlDetails = $state(false);
+  let showObsHelp = $state(false);
+  let previewKey = $state(0);
   let testing = $state(false);
   let testTimer: ReturnType<typeof setTimeout> | null = null;
   let brbPreviewTimer: ReturnType<typeof setTimeout> | null = null;
   let previewIframe = $state<HTMLIFrameElement | null>(null);
   let brbPreviewWidth = $state(560);
+  let healthTimer: ReturnType<typeof setInterval> | null = null;
+  const previewState = $derived(overlayHealth.server);
   const brbPreviewScale = $derived(Math.max(0.1, brbPreviewWidth / 1920));
+
+  const saver = createAutosave(save);
+  const onField = bindAutosave(saver);
 
   function pushBrbPreview(): void {
     if (selectedId !== 'brb' || !overlays.brb || !previewIframe?.contentWindow) return;
@@ -107,7 +122,7 @@
       await api.triggerQuickTestEvent(activeWidget.testKind);
     } catch (err) {
       finishTest();
-      onNotify(String(err));
+      onNotify(String(err), 'error');
     }
   }
 
@@ -124,12 +139,25 @@
     }
   }
 
+  function retryPreview(): void {
+    previewKey += 1;
+    void checkOverlayServer(overlayBaseUrl);
+  }
+
   onMount(() => {
     window.addEventListener('message', handleWindowMessage);
+    void checkOverlayServer(overlayBaseUrl);
+    healthTimer = setInterval(() => {
+      void checkOverlayServer(overlayBaseUrl);
+    }, 15000);
   });
 
   onDestroy(() => {
     window.removeEventListener('message', handleWindowMessage);
+    if (healthTimer) {
+      clearInterval(healthTimer);
+      healthTimer = null;
+    }
     if (brbPreviewTimer) {
       clearTimeout(brbPreviewTimer);
       brbPreviewTimer = null;
@@ -231,9 +259,10 @@
   async function copyUrl(url: string): Promise<void> {
     try {
       await navigator.clipboard.writeText(url);
-      onNotify('URL copiada — en OBS agregá "Navegador" y pegala');
+      checklist.mark('obsCopied');
+      onNotify('URL copiada. Pegala en OBS como fuente de navegador.');
     } catch (err) {
-      onNotify(String(err));
+      onNotify(String(err), 'error');
     }
   }
 
@@ -267,23 +296,20 @@
   }
 </script>
 
-<section class="view">
+<section class="view" oninput={onField} onchange={onField}>
   <div class="view-header">
-    <div>
+    <div class="title-line">
       <h1>{t('overlays.title')}</h1>
-      <p class="muted">{t('overlays.subtitle')}</p>
+      <HelpTip
+        text="Cada widget es una ventana que se agrega en OBS. Elegí uno, copiá su enlace y pegalo en una fuente de navegador."
+        align="left" guideId="widgets"
+      />
     </div>
-    <button type="button" class="btn btn-primary" onclick={save}>Guardar Overlays</button>
-  </div>
-
-  <div class="steps-strip">
-    <span class="step-pill"><strong>1.</strong> Elegí un widget</span>
-    <span class="step-pill"><strong>2.</strong> Copiá el enlace</span>
-    <span class="step-pill"><strong>3.</strong> En OBS: Fuentes → + → Navegador y pegalo</span>
+    <SaveBadge state={saver.state} />
   </div>
 
   <div class="widgets-grid">
-    <div class="panel list-col">
+    <div class="panel list-col" data-search="widgets-lista">
       <h2>Elegí un widget</h2>
       <div class="widget-list">
         {#each widgetCards as w (w.id)}
@@ -304,18 +330,6 @@
               <strong>{w.name}</strong>
               <span class="muted">{w.desc}</span>
             </div>
-            <button
-              type="button"
-              class="btn btn-secondary shrink-btn"
-              onclick={(e) => {
-                e.stopPropagation();
-                selectedId = w.id;
-                copyUrl(w.url);
-              }}
-            >
-              <NavIcon name="copy" size={15} />
-              <span>Copiar para OBS</span>
-            </button>
           </div>
         {/each}
       </div>
@@ -328,6 +342,15 @@
           <span class="size-badge mono">OBS {activeWidget.obsSize}</span>
         </div>
         <div class="inline-row">
+          <button
+            type="button"
+            class="btn btn-primary"
+            data-search="widgets-copiar"
+            onclick={() => copyUrl(activeWidget.url)}
+          >
+            <NavIcon name="copy" size={15} />
+            Copiar para OBS
+          </button>
           {#if activeWidget.testKind}
             <button
               type="button"
@@ -350,24 +373,69 @@
         </div>
       </div>
 
+      <div class="server-line" class:is-ok={previewState === 'ok'} class:is-error={previewState === 'error'}>
+        <span class="server-dot" class:is-ok={previewState === 'ok'} class:is-error={previewState === 'error'}></span>
+        {#if previewState === 'checking'}
+          Comprobando el servidor local…
+        {:else if previewState === 'ok'}
+          Servidor local activo · {overlayHealth.serverLatency} ms
+        {:else}
+          <span>El servidor local no responde. Si el puerto está ocupado, cambialo.</span>
+          <button type="button" class="link-btn" onclick={() => onNavigate('settings')}>Revisar puerto</button>
+        {/if}
+      </div>
+
+      <button
+        type="button"
+        class="advanced-toggle obs-help-toggle"
+        class:is-open={showObsHelp}
+        aria-expanded={showObsHelp}
+        onclick={() => (showObsHelp = !showObsHelp)}
+      >
+        <span class="chev"><NavIcon name="chevronDown" size={16} /></span>
+        <span>¿Cómo lo pego en OBS?</span>
+      </button>
+
+      {#if showObsHelp}
+        <div class="obs-help">
+          <p><strong>1.</strong> En OBS, agregá una fuente con el <strong>+</strong>.</p>
+          <p><strong>2.</strong> Elegí <strong>Navegador</strong>.</p>
+          <p><strong>3.</strong> Pegá la URL que copiaste y poné el tamaño {activeWidget.obsSize}.</p>
+        </div>
+      {/if}
+
       {#if selectedId === 'brb'}
         <div class="brb-preview-shell" bind:clientWidth={brbPreviewWidth}>
-          <iframe
-            bind:this={previewIframe}
-            class="brb-scaled-frame"
-            style={`transform: scale(${brbPreviewScale});`}
-            title="Vista previa overlay"
-            src={`${overlayBaseUrl}${activeWidget.path}?token=${tok}&preview=1`}
-            onload={pushBrbPreview}
-          ></iframe>
-          <span class="preview-static-tag">Vista previa estática · En OBS corre animado</span>
+          {#if previewState === 'ok'}
+            {#key previewKey}
+              <iframe
+                bind:this={previewIframe}
+                class="brb-scaled-frame"
+                style={`transform: scale(${brbPreviewScale});`}
+                title="Vista previa overlay"
+                src={`${overlayBaseUrl}${activeWidget.path}?token=${tok}&preview=1`}
+                onload={pushBrbPreview}
+              ></iframe>
+            {/key}
+            <span class="preview-static-tag">Vista previa estática · En OBS corre animado</span>
+          {:else}
+            <PreviewState {previewState} onRetry={retryPreview} />
+          {/if}
         </div>
       {:else}
-        <iframe
-          class="preview-frame"
-          title="Vista previa overlay"
-          src={`${overlayBaseUrl}${activeWidget.path}${activeWidget.path.includes('?') ? '&' : '?'}token=${tok}&preview=1`}
-        ></iframe>
+        <div class="preview-frame-wrap">
+          {#if previewState === 'ok'}
+            {#key previewKey}
+              <iframe
+                class="preview-frame"
+                title="Vista previa overlay"
+                src={`${overlayBaseUrl}${activeWidget.path}${activeWidget.path.includes('?') ? '&' : '?'}token=${tok}&preview=1`}
+              ></iframe>
+            {/key}
+          {:else}
+            <PreviewState {previewState} onRetry={retryPreview} />
+          {/if}
+        </div>
       {/if}
 
       <div class="widget-controls">
@@ -420,7 +488,12 @@
             </select>
           </label>
         {:else if selectedId === 'alerts'}
-          <p class="muted">Personalizá sonidos, textos y reglas desde la pestaña Alertas.</p>
+          <div class="alerts-link-row">
+            <p class="muted">Los sonidos, textos y reglas de este widget se editan en Alertas.</p>
+            <button type="button" class="btn btn-secondary" onclick={() => onNavigate('alerts')}>
+              Ir a Alertas
+            </button>
+          </div>
         {:else if selectedId === 'brb'}
           <div class="brb-controls">
             <div class="brb-section">
@@ -439,7 +512,7 @@
             </div>
 
             <div class="brb-section">
-              <label class="check-row">
+              <label class="switch">
                 <input type="checkbox" bind:checked={overlays.brb.showTitle} />
                 <span>Mostrar título en pantalla</span>
               </label>
@@ -498,7 +571,7 @@
             </div>
 
             <div class="brb-section">
-              <label class="check-row">
+              <label class="switch">
                 <input type="checkbox" bind:checked={overlays.brb.countdownEnabled} />
                 <span>Mostrar cuenta regresiva</span>
               </label>
@@ -529,7 +602,7 @@
 
             <div class="brb-section">
               <div class="socials-head">
-                <label class="check-row">
+                <label class="switch">
                   <input type="checkbox" bind:checked={overlays.brb.showSocials} />
                   <span>Mostrar redes sociales</span>
                 </label>
@@ -573,26 +646,28 @@
               {/if}
             </div>
           </div>
-        {:else}
-          <p class="muted">Se actualiza automáticamente con lo que suena en tu PC o la cola de Música.</p>
+        {:else if selectedId === 'nowplaying'}
+          <p class="muted">Se actualiza solo con lo que suena en tu PC o con la cola de Música.</p>
         {/if}
 
         <div>
-          <button
-            type="button"
-            class="advanced-toggle"
-            class:is-open={showUrlDetails}
-            onclick={() => (showUrlDetails = !showUrlDetails)}
-            aria-expanded={showUrlDetails}
-          >
-            <span class="chev"><NavIcon name="chevronDown" size={16} /></span>
-            <span>Ver enlace completo</span>
-          </button>
+          {#if !uiMode.simple}
+            <button
+              type="button"
+              class="advanced-toggle"
+              class:is-open={showUrlDetails}
+              onclick={() => (showUrlDetails = !showUrlDetails)}
+              aria-expanded={showUrlDetails}
+            >
+              <span class="chev"><NavIcon name="chevronDown" size={16} /></span>
+              <span>Ver enlace completo</span>
+            </button>
 
-          {#if showUrlDetails}
-            <div class="advanced-box">
-              <input class="input mono url-box" type="text" readonly value={activeWidget.url} />
-            </div>
+            {#if showUrlDetails}
+              <div class="advanced-box">
+                <input class="input mono url-box" type="text" readonly value={activeWidget.url} />
+              </div>
+            {/if}
           {/if}
         </div>
       </div>
@@ -619,23 +694,77 @@
     flex-wrap: wrap;
   }
 
-  .steps-strip {
+  .title-line {
     display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
+    align-items: center;
   }
 
-  .step-pill {
-    padding: 6px 12px;
-    border-radius: var(--radius-pill);
-    background-color: var(--bg-surface);
+  .server-line {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 0.75rem;
+    color: var(--text-muted);
+    margin-top: 2px;
+  }
+
+  .server-line.is-ok {
+    color: var(--text-secondary);
+  }
+
+  .server-line.is-error {
+    color: var(--accent-warn);
+  }
+
+  .server-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background-color: var(--text-muted);
+    flex-shrink: 0;
+  }
+
+  .server-dot.is-ok {
+    background-color: var(--accent-success);
+  }
+
+  .server-dot.is-error {
+    background-color: var(--accent-warn);
+  }
+
+  .link-btn {
+    font-size: 0.75rem;
+    font-weight: 700;
+    color: var(--secondary);
+    text-decoration: underline;
+    cursor: pointer;
+  }
+
+  .obs-help-toggle {
+    align-self: flex-start;
+    margin-top: 2px;
+  }
+
+  .obs-help {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 10px 12px;
+    margin-top: -4px;
+    border-radius: var(--radius-md);
+    background-color: var(--bg-asphalt);
     border: 1px solid var(--border-subtle);
     font-size: var(--text-sm);
     color: var(--text-secondary);
   }
 
-  .step-pill strong {
-    color: var(--kick-neon);
+  .obs-help p {
+    margin: 0;
+  }
+
+  .obs-help strong {
+    color: var(--text-primary);
   }
 
   .widgets-grid {
@@ -643,6 +772,12 @@
     grid-template-columns: 1fr 1.1fr;
     gap: 16px;
     align-items: start;
+  }
+
+  @media (max-width: 1150px) {
+    .widgets-grid {
+      grid-template-columns: 1fr;
+    }
   }
 
   .list-col h2 {
@@ -670,7 +805,7 @@
 
   .widget-row.is-selected {
     border-color: var(--kick-neon);
-    background-color: var(--kick-neon-dim);
+    background-color: var(--bg-elevated);
   }
 
   .widget-info {
@@ -678,10 +813,6 @@
     flex-direction: column;
     gap: 2px;
     min-width: 0;
-  }
-
-  .shrink-btn {
-    flex-shrink: 0;
   }
 
   .title-with-size {
@@ -728,9 +859,15 @@
     color: var(--text-secondary);
   }
 
-  .preview-frame {
+  .preview-frame-wrap {
+    position: relative;
     width: 100%;
     height: 240px;
+  }
+
+  .preview-frame {
+    width: 100%;
+    height: 100%;
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-sm);
     background:
@@ -740,6 +877,18 @@
       linear-gradient(-45deg, transparent 75%, #101417 75%);
     background-size: 16px 16px;
     background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+  }
+
+  .alerts-link-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+
+  .alerts-link-row p {
+    margin: 0;
   }
   .brb-preview-shell {
     position: relative;
@@ -804,14 +953,6 @@
     gap: 8px;
   }
 
-  .check-row {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    cursor: pointer;
-    font-weight: 500;
-  }
-
   .btn-sm {
     padding: 6px 10px;
     font-size: var(--text-sm);
@@ -832,7 +973,7 @@
 
   .accent-chip.is-active {
     border-color: var(--kick-neon);
-    background-color: var(--kick-neon-dim);
+    background-color: var(--bg-elevated);
   }
 
   .swatch {

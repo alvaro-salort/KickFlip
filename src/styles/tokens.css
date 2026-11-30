@@ -16,7 +16,15 @@
   --kick-ink: #0b3900;
   --kick-on-container: #1d7000;
 
-  --accent-success: #44e400;
+  /* Verde de acción: superficies grandes sin fluor */
+  --action-bg: #248401;
+  --action-hover: #1f7300;
+  --on-action: #eaffdb;
+  --secondary: #7cdd5b;
+  --secondary-container: #248401;
+  --on-secondary-container: #eaffdb;
+
+  --accent-success: #7cdd5b;
   --accent-warn: #f59e0b;
   --accent-warn-dim: rgba(245, 158, 11, 0.14);
   --accent-danger: #ffb4ab;
@@ -26,11 +34,11 @@
   --text-secondary: #bbccb0;
   --text-muted: #86957c;
 
-  --font-display: 'Red Hat Display', 'Bricolage Grotesque Variable', 'Segoe UI', sans-serif;
-  --font-body: 'Commissioner', 'Space Grotesk Variable', 'Segoe UI', sans-serif;
-  --font-mono: 'Spline Sans Mono', ui-monospace, monospace;
+  --font-display: 'Red Hat Display Variable', 'Segoe UI', sans-serif;
+  --font-body: 'Commissioner Variable', 'Segoe UI', sans-serif;
+  --font-mono: 'Spline Sans Mono Variable', ui-monospace, monospace;
 
-  --text-heading: 1.125rem;
+  --text-heading: 1.375rem;
   --text-body: 0.875rem;
   --text-sm: 0.8125rem;
 
