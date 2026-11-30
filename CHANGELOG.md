@@ -1,5 +1,45 @@
 # Changelog
 
+## [1.3.0] - 2026-11-30
+
+### Agregado
+
+- **Puesta en marcha guiada en Inicio**: 4 pasos (canal, probar alerta, elegir voz, chat en OBS) con progreso, que se colapsa en “Todo listo para salir en vivo”. Se integró al panel “Tu KickFlip de un vistazo”.
+- **Plantillas de alertas**: Follow, Kicks y Subs ya configuradas, con vista previa dentro de la app (texto, subtítulo, color y animación) antes de probarlas en OBS.
+- **Buscador de ajustes (`Ctrl K`)**: encuentra páginas y controles, navega y resalta el campo; incluye estado “sin coincidencias”.
+- **Guía rápida lateral**: 9 temas con búsqueda, pasos concretos y acceso directo a cada sección; los `?` de la app enlazan al tema correspondiente.
+- **Onboarding de primer arranque**: 3 pasos que se muestran una sola vez.
+- **Autoguardado con deshacer**: Alertas, Voz, Chatbot, Automod, Widgets y Música guardan solos; al borrar reglas o comandos aparece “Deshacer”.
+- **Diagnóstico del servidor local**: Widgets comprueba el servidor cada 15 s y avisa si el puerto no responde, con acceso a “Puerto y red”. En Ajustes se suma una sonda de OBS por WebSocket (4455).
+- **Modo simple**: oculta las opciones avanzadas de todas las secciones desde Ajustes.
+- **Fuentes del design system**: Red Hat Display, Commissioner y Spline Sans Mono.
+
+### Mejorado
+
+- **Nueva jerarquía visual**: estados neutros con puntos verdes/ámbar/gris, botones primarios en verde profundo y neón reservado para logo, foco y acentos mínimos.
+- **Alertas**: editor con etiquetas, duración en segundos, nombres únicos y estado vacío real.
+- **Voz**: el topbar y la página comparten el mismo estado; botón ▶ por voz; sliders propios; cola deshabilitada cuando está vacía.
+- **Chatbot**: etiquetas “Si escriben / El bot responde”, simulador de chat, inserción de variables por comando y estados vacíos.
+- **Automod**: modos Apagado/Relajado/Normal/Estricto/Personalizado y probador de mensajes con veredicto (“Se borraría”, “Se silenciaría X min”).
+- **Widgets OBS**: un solo “Copiar para OBS”, guía de 3 pasos desplegable, estados de carga/error de la vista previa y switches unificados.
+- **Ajustes**: una conexión principal, sesiones alternativas colapsadas, restaurar copia desde archivo (sin pegar JSON) y guardar deshabilitado cuando no hay cambios.
+- **En vivo**: menú “Probar” único, estado vacío con CTA y compositor bloqueado con acceso a Ajustes.
+- **Legibilidad**: se corrigió la raíz tipográfica (el cuerpo se renderizaba a 12,25 px; ahora 14 px), foco visible y objetivos de click más grandes.
+
+### Corregido
+
+- Los errores globales se muestran como error (rojo) y no como éxito con tilde verde.
+- “TTS activo” en el topbar ya no contradice a “TTS deshabilitado” en la página.
+- El editor de Alertas ya no colapsa a una franja al borrar la última regla.
+- Las reglas nuevas ya no comparten el nombre “Nueva alerta”.
+- Ajustes ya no lanza `Cannot read properties of undefined (reading 'connected')` en el build web.
+- Los sliders y switches dejaron de usar el azul/blanco del sistema.
+- La vista previa de Widgets avisa cuando el servidor local no responde en vez de mostrar un damero vacío.
+
+### Compatibilidad
+
+- El formato de `config.json` no cambia; las alertas, comandos y ajustes existentes se conservan.
+
 ## [1.2.0] - 2026-11-29
 
 ### Agregado
