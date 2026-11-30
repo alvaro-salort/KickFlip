@@ -367,6 +367,9 @@
               <option value="raid">Raid / Host</option>
               <option value="reward">Canje de Puntos</option>
             </select>
+            {#if selectedRule.eventKind === 'follow'}
+              <span class="muted hint-xs">Kick ya no envía el nombre; la alerta usa «Nuevo seguidor».</span>
+            {/if}
           </label>
 
           {#if selectedRule.eventKind === 'reward'}

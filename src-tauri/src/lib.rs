@@ -307,6 +307,11 @@ async fn process_single_event(
     }
     let _ = app.emit("kickflip:event", &event);
 
+    if event.kind == EventKind::Follow && !event.test {
+        // Evita que el sondeo del contador dispare la misma alerta otra vez.
+        kick.note_follow(event.amount).await;
+    }
+
     let cfg = config_store.snapshot_arc().await;
     let (overlay_port, overlay_token) = {
         let ov = overlay.lock().await;
@@ -959,8 +964,6 @@ async fn connect_kick(
         .connect(
             &app,
             &cfg.channel_slug,
-            &cfg.pusher_cluster,
-            &cfg.pusher_key,
             state.event_tx.clone(),
             on_status,
         )

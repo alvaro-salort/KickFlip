@@ -58,7 +58,6 @@
 
   const dirty = $derived(
     draft.overlayPort !== config.overlayPort ||
-      draft.pusherCluster !== config.pusherCluster ||
       draft.writeLabelFiles !== config.writeLabelFiles
   );
 
@@ -151,16 +150,13 @@
   async function saveSettings(): Promise<void> {
     if (!dirty || saving) return;
     const port = Math.min(65530, Math.max(1024, Math.round(Number(draft.overlayPort) || 3877)));
-    const cluster = draft.pusherCluster.trim() || 'us2';
     const portChanged = port !== config.overlayPort;
     draft.overlayPort = port;
-    draft.pusherCluster = cluster;
     saving = true;
     const latest = $state.snapshot(config);
     const ok = await onSave({
       ...latest,
       overlayPort: port,
-      pusherCluster: cluster,
       writeLabelFiles: draft.writeLabelFiles
     });
     saving = false;
@@ -489,11 +485,11 @@
                 <input class="input tabular" type="number" min="1024" max="65530" bind:value={draft.overlayPort} />
                 <span class="muted hint-xs">Solo cambialo si otro programa ya usa el 3877.</span>
               </label>
-              <label class="field">
-                <span class="muted">Servidor de conexión</span>
-                <input class="input" type="text" bind:value={draft.pusherCluster} />
-                <span class="muted hint-xs">Dejalo en us2 salvo que Kick lo indique.</span>
-              </label>
+              <div class="field">
+                <span class="muted">Feed en vivo</span>
+                <span class="state-pill is-ready">Automático</span>
+                <span class="muted hint-xs">Kick elige el servidor al conectar; no hay nada que configurar.</span>
+              </div>
             </div>
 
             <div class="diag">

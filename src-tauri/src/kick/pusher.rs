@@ -74,7 +74,7 @@ pub fn spawn_pusher_listener(
     PusherHandle { task }
 }
 
-async fn run_single_connection(
+pub(crate) async fn run_single_connection(
     url: &str,
     channel_id: u64,
     chatroom_id: u64,
@@ -170,14 +170,14 @@ async fn run_single_connection(
     }
 }
 
-struct BoundedDedup {
+pub(crate) struct BoundedDedup {
     cap: usize,
     order: VecDeque<String>,
     set: HashSet<String>,
 }
 
 impl BoundedDedup {
-    fn new(cap: usize) -> Self {
+    pub(crate) fn new(cap: usize) -> Self {
         Self {
             cap: cap.max(16),
             order: VecDeque::new(),
@@ -185,7 +185,7 @@ impl BoundedDedup {
         }
     }
 
-    fn mark_seen(&mut self, id: &str) -> bool {
+    pub(crate) fn mark_seen(&mut self, id: &str) -> bool {
         if id.is_empty() {
             return true;
         }

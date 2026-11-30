@@ -2,12 +2,15 @@ pub mod oauth;
 pub mod official;
 pub mod parser;
 pub mod pusher;
+pub mod realtime;
 
 use crate::config::{sanitize_channel_slug, AppPaths};
 use crate::error::{AppError, AppResult};
-use crate::events::{ConnectionState, KickEvent, KickStatusSnapshot, SessionStatus};
+use crate::events::{
+    ChatUser, ConnectionState, EventKind, KickEvent, KickStatusSnapshot, SessionStatus,
+};
 use chrono::{DateTime, Utc};
-use pusher::{spawn_pusher_listener, PusherHandle};
+use realtime::{spawn_realtime_listener, RealtimeConfig, RealtimeHandle};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
@@ -20,7 +23,7 @@ use tokio::task::JoinHandle;
 
 const RESOLVE_TIMEOUT_SECS: u64 = 18;
 const ACTION_TIMEOUT_SECS: u64 = 12;
-const POLL_INTERVAL_SECS: u64 = 25;
+const POLL_INTERVAL_SECS: u64 = 15;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -90,7 +93,7 @@ pub struct KickClient {
     connect_lock: Mutex<()>,
     eval_locks: [Mutex<()>; 2],
     recent_sent: Mutex<VecDeque<(String, Instant)>>,
-    pusher: Mutex<Option<PusherHandle>>,
+    realtime: Mutex<Option<RealtimeHandle>>,
     poll_task: Mutex<Option<JoinHandle<()>>>,
     state_forward_task: Mutex<Option<JoinHandle<()>>>,
     /// Username de la cuenta OAuth autorizada (vacío si no hay OAuth).
@@ -118,7 +121,7 @@ impl KickClient {
             connect_lock: Mutex::new(()),
             eval_locks: [Mutex::new(()), Mutex::new(())],
             recent_sent: Mutex::new(VecDeque::new()),
-            pusher: Mutex::new(None),
+            realtime: Mutex::new(None),
             poll_task: Mutex::new(None),
             state_forward_task: Mutex::new(None),
             own_username: RwLock::new(own_username),
@@ -192,6 +195,17 @@ impl KickClient {
         self.status.read().await.clone()
     }
 
+    /// Mantiene el contador de seguidores al día cuando llega un Follow real
+    /// por el feed en vivo, para que el sondeo no lo dispare dos veces.
+    pub async fn note_follow(&self, reported: u64) {
+        let mut guard = self.status.write().await;
+        if reported > 0 {
+            guard.followers = guard.followers.max(reported);
+        } else {
+            guard.followers = guard.followers.saturating_add(1);
+        }
+    }
+
     pub async fn set_own_username(&self, name: &str) {
         *self.own_username.write().await = name.to_string();
     }
@@ -205,7 +219,7 @@ impl KickClient {
     }
 
     async fn stop_connection_tasks(&self) {
-        if let Some(handle) = self.pusher.lock().await.take() {
+        if let Some(handle) = self.realtime.lock().await.take() {
             handle.stop();
         }
         if let Some(handle) = self.poll_task.lock().await.take() {
@@ -229,8 +243,6 @@ impl KickClient {
         self: &Arc<Self>,
         app: &AppHandle,
         raw_slug: &str,
-        pusher_cluster: &str,
-        pusher_key: &str,
         event_tx: mpsc::Sender<KickEvent>,
         on_status: Arc<dyn Fn(KickStatusSnapshot) + Send + Sync>,
     ) -> AppResult<KickStatusSnapshot> {
@@ -289,41 +301,56 @@ impl KickClient {
         });
         *self.state_forward_task.lock().await = Some(state_forward);
 
-        let (live_cluster, live_key) = self
-            .fetch_realtime_pusher_config(resolved.channel_id)
-            .await
-            .unwrap_or_else(|| (pusher_cluster.to_string(), pusher_key.to_string()));
-
-        let handle = spawn_pusher_listener(
-            live_cluster,
-            live_key,
+        let handle = spawn_realtime_listener(
+            Arc::clone(self),
+            app.clone(),
+            resolved.slug.clone(),
             resolved.channel_id,
             resolved.chatroom_id,
             event_tx.clone(),
             state_tx,
         );
-        *self.pusher.lock().await = Some(handle);
+        *self.realtime.lock().await = Some(handle);
 
         let client_clone = Arc::clone(self);
         let slug_clone = resolved.slug.clone();
         let on_status_poll = Arc::clone(&on_status);
+        let event_tx_poll = event_tx.clone();
         let poll = tokio::spawn(async move {
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(POLL_INTERVAL_SECS));
             interval.tick().await;
             loop {
                 interval.tick().await;
                 if let Ok(fresh) = client_clone.fetch_channel_http(&slug_clone).await {
-                    let snap = {
+                    let reported_followers = fresh.followers;
+                    let (snap, follower_grew, new_followers) = {
                         let mut guard = client_clone.status.write().await;
+                        let previous_followers = guard.followers;
+                        let new_followers = if reported_followers == 0 && previous_followers > 0 {
+                            previous_followers
+                        } else {
+                            reported_followers
+                        };
                         guard.is_live = fresh.is_live;
                         guard.viewers = fresh.viewers;
-                        guard.followers = fresh.followers;
+                        guard.followers = new_followers;
                         guard.title = fresh.title;
                         guard.category = fresh.category;
                         guard.started_at = fresh.started_at;
-                        guard.clone()
+                        (
+                            guard.clone(),
+                            new_followers > previous_followers,
+                            new_followers,
+                        )
                     };
                     on_status_poll(snap);
+                    if follower_grew {
+                        // Kick ya no publica los follows en el feed en vivo. El conteo
+                        // del canal sigue siendo público: si sube entre dos sondeos,
+                        // disparamos la alerta con un nombre genérico.
+                        let event = polled_follow_event(&slug_clone, new_followers);
+                        let _ = event_tx_poll.send(event).await;
+                    }
                 }
             }
         });
@@ -399,40 +426,180 @@ impl KickClient {
         }
     }
 
-    async fn fetch_realtime_pusher_config(&self, channel_id: u64) -> Option<(String, String)> {
-        let url = format!(
-            "https://web.kick.com/api/v1/realtime/channels/{channel_id}/chat/connection"
-        );
-        let payload = serde_json::json!({
-            "client": { "id": "kickflip", "type": "web" },
-            "capabilities": { "accepted_providers": [{ "provider": "pusher" }] }
-        });
-        if let Ok(resp) = self
-            .http
-            .post(&url)
-            .header("Accept", "application/json")
-            .header("Origin", "https://kick.com")
-            .header("Referer", "https://kick.com/")
-            .json(&payload)
-            .send()
+    /// Negocia el feed en vivo. Primero intenta HTTP (rápido); si Cloudflare
+    /// rechaza el cliente, hace el mismo pedido desde una ventana oculta en
+    /// kick.com, que es el origen que Kick exige.
+    pub(crate) async fn realtime_config(
+        &self,
+        app: &AppHandle,
+        slug: &str,
+        channel_id: u64,
+    ) -> Option<RealtimeConfig> {
+        if let Some(config) = self.negotiate_realtime_http(channel_id).await {
+            return Some(config);
+        }
+        match self
+            .negotiate_realtime_via_webview(app, slug, channel_id)
             .await
         {
-            if resp.status().is_success() {
-                if let Ok(body) = resp.json::<Value>().await {
-                    if let Some(parsed) = parse_realtime_pusher_config(&body) {
-                        return Some(parsed);
-                    }
-                }
+            Ok(config) => Some(config),
+            Err(err) => {
+                tracing::warn!(error = %err, "no se pudo negociar el feed en vivo de Kick");
+                None
             }
         }
+    }
 
-        let payload_str = payload.to_string();
-        let (status, raw) = curl_request("POST", &url, Some(&payload_str)).await?;
-        if !(200..300).contains(&status) {
-            return None;
+    async fn negotiate_realtime_http(&self, channel_id: u64) -> Option<RealtimeConfig> {
+        let client = reqwest::Client::builder()
+            .use_rustls_tls()
+            .http1_only()
+            .timeout(Duration::from_secs(15))
+            .user_agent(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36",
+            )
+            .build()
+            .ok()?;
+        let client_id = uuid::Uuid::new_v4().to_string();
+        let payload = serde_json::json!({
+            "client": { "id": &client_id, "type": "web" },
+            "capabilities": {
+                "accepted_providers": [
+                    { "provider": "centrifugo" },
+                    { "provider": "pusher" }
+                ]
+            }
+        });
+        let urls = [
+            format!("https://web.kick.com/api/v1/realtime/channels/{channel_id}/chat/connection"),
+            String::from("https://web.kick.com/api/v1/realtime/connection"),
+        ];
+        for url in urls {
+            let Ok(resp) = client
+                .post(&url)
+                .header("Accept", "application/json")
+                .header("Origin", "https://kick.com")
+                .header("Referer", "https://kick.com/")
+                .json(&payload)
+                .send()
+                .await
+            else {
+                continue;
+            };
+            if !resp.status().is_success() {
+                continue;
+            }
+            let Ok(body) = resp.json::<Value>().await else {
+                continue;
+            };
+            let Some(offers) = parse_realtime_connection(&body) else {
+                continue;
+            };
+            if let Some(url) = offers.centrifugo {
+                if let Some(token) = fetch_guest_token(&client, &client_id).await {
+                    return Some(RealtimeConfig::Centrifugo { url, token });
+                }
+            }
+            if let Some((cluster, app_key)) = offers.pusher {
+                return Some(RealtimeConfig::Pusher { cluster, app_key });
+            }
         }
-        let body: Value = serde_json::from_str(&raw).ok()?;
-        parse_realtime_pusher_config(&body)
+        None
+    }
+
+    async fn negotiate_realtime_via_webview(
+        &self,
+        app: &AppHandle,
+        slug: &str,
+        channel_id: u64,
+    ) -> AppResult<RealtimeConfig> {
+        let (call_id, rx) = self.pending_calls.register().await;
+        let label = format!("kick-realtime-{}", &call_id[..8]);
+        let target_url = format!("https://kick.com/api/v2/channels/{slug}")
+            .parse()
+            .map_err(|err| AppError::Kick(format!("invalid realtime url: {err}")))?;
+        let client_id = uuid::Uuid::new_v4().to_string();
+        let init_script = r#"(() => {
+            const callId = "__CALL_ID__";
+            const clientId = "__CLIENT_ID__";
+            const channelId = __CHANNEL_ID__;
+            const done = (ok, payload, error) => {
+                try {
+                    window.__TAURI_INTERNALS__.invoke('kick_bridge_callback', { callId, ok, payload, error }).catch(() => {});
+                } catch (_) {}
+            };
+            const run = async () => {
+                try {
+                    const headers = { 'Content-Type': 'application/json', 'Accept': 'application/json' };
+                    const body = {
+                        client: { id: clientId, type: 'web' },
+                        capabilities: { accepted_providers: [{ provider: 'centrifugo' }, { provider: 'pusher' }] }
+                    };
+                    const connRes = await fetch(`https://web.kick.com/api/v1/realtime/channels/${channelId}/chat/connection`, {
+                        method: 'POST', headers, body: JSON.stringify(body), credentials: 'omit', cache: 'no-store'
+                    });
+                    if (!connRes.ok) throw new Error('conexión HTTP ' + connRes.status);
+                    const conn = await connRes.json();
+                    const connections = (conn && conn.data && conn.data.connections) || [];
+                    const cent = connections.find((c) => c && c.provider === 'centrifugo');
+                    const pusher = connections.find((c) => c && c.provider === 'pusher');
+                    if (cent && cent.credentials && cent.credentials.url) {
+                        const tokenRes = await fetch('https://web.kick.com/api/v1/realtime/auth/connection', {
+                            method: 'POST', headers, body: JSON.stringify({ client_id: clientId }), credentials: 'omit', cache: 'no-store'
+                        });
+                        if (!tokenRes.ok) throw new Error('token HTTP ' + tokenRes.status);
+                        const tokenBody = await tokenRes.json();
+                        const token = tokenBody && tokenBody.data && tokenBody.data.token;
+                        if (!token) throw new Error('token vacío');
+                        done(true, { provider: 'centrifugo', url: cent.credentials.url, token });
+                        return;
+                    }
+                    if (pusher && pusher.credentials && pusher.credentials.app_key) {
+                        done(true, {
+                            provider: 'pusher',
+                            appKey: pusher.credentials.app_key,
+                            cluster: pusher.credentials.cluster || 'us2'
+                        });
+                        return;
+                    }
+                    throw new Error('Kick no ofreció un proveedor en vivo');
+                } catch (err) {
+                    done(false, null, String(err && err.message ? err.message : err));
+                }
+            };
+            if (document.readyState === 'loading') {
+                window.addEventListener('DOMContentLoaded', run, { once: true });
+            } else {
+                run();
+            }
+        })();"#
+            .replace("__CALL_ID__", &call_id)
+            .replace("__CLIENT_ID__", &client_id)
+            .replace("__CHANNEL_ID__", &channel_id.to_string());
+
+        let builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(target_url))
+            .title("Kick Realtime")
+            .visible(false)
+            .focused(false)
+            .skip_taskbar(true)
+            .initialization_script(&init_script);
+        let window = builder
+            .build()
+            .map_err(|err| AppError::Window(err.to_string()))?;
+
+        let outcome = tokio::time::timeout(Duration::from_secs(20), rx).await;
+        if outcome.is_err() {
+            self.pending_calls.remove(&call_id).await;
+        }
+        let _ = window.close();
+
+        match outcome {
+            Ok(Ok(Ok(value))) => parse_realtime_bridge_payload(&value),
+            Ok(Ok(Err(message))) => Err(AppError::Kick(message)),
+            _ => Err(AppError::Kick(String::from(
+                "timeout negociando el feed en vivo",
+            ))),
+        }
     }
 
     async fn resolve_channel_via_webview(&self, app: &AppHandle, slug: &str) -> AppResult<ResolvedChannel> {
@@ -771,6 +938,7 @@ fn encode_path_segment(raw: &str) -> String {
     out
 }
 
+#[derive(Debug)]
 enum HttpResolveErr {
     NotFound,
     Other,
@@ -832,27 +1000,133 @@ pub fn slug_candidates(slug: &str) -> Vec<String> {
     list
 }
 
-fn parse_realtime_pusher_config(body: &Value) -> Option<(String, String)> {
-    let conns = body.get("data")?.get("connections")?.as_array()?;
-    for conn in conns {
-        if conn.get("provider").and_then(Value::as_str) != Some("pusher") {
-            continue;
-        }
-        let creds = conn.get("credentials")?;
-        let cluster = creds
-            .get("cluster")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())?;
-        let app_key = creds
-            .get("app_key")
-            .or_else(|| creds.get("appKey"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())?;
-        return Some((cluster.to_string(), app_key.to_string()));
+async fn fetch_guest_token(client: &reqwest::Client, client_id: &str) -> Option<String> {
+    let resp = client
+        .post("https://web.kick.com/api/v1/realtime/auth/connection")
+        .header("Accept", "application/json")
+        .header("Origin", "https://kick.com")
+        .header("Referer", "https://kick.com/")
+        .json(&serde_json::json!({ "client_id": client_id }))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
     }
-    None
+    let body: Value = resp.json().await.ok()?;
+    body.get("data")?
+        .get("token")?
+        .as_str()
+        .filter(|token| !token.is_empty())
+        .map(str::to_string)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct RealtimeOffers {
+    centrifugo: Option<String>,
+    pusher: Option<(String, String)>,
+}
+
+fn parse_realtime_connection(body: &Value) -> Option<RealtimeOffers> {
+    let conns = body.get("data")?.get("connections")?.as_array()?;
+    let mut offers = RealtimeOffers {
+        centrifugo: None,
+        pusher: None,
+    };
+    for conn in conns {
+        let creds = conn.get("credentials");
+        match conn.get("provider").and_then(Value::as_str) {
+            Some("centrifugo") => {
+                if let Some(url) = creds
+                    .and_then(|c| c.get("url"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|url| !url.is_empty())
+                {
+                    offers.centrifugo = Some(url.to_string());
+                }
+            }
+            Some("pusher") => {
+                if let Some(creds) = creds {
+                    let cluster = creds
+                        .get("cluster")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|cluster| !cluster.is_empty());
+                    let app_key = creds
+                        .get("app_key")
+                        .or_else(|| creds.get("appKey"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|key| !key.is_empty());
+                    if let (Some(cluster), Some(app_key)) = (cluster, app_key) {
+                        offers.pusher = Some((cluster.to_string(), app_key.to_string()));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if offers.centrifugo.is_none() && offers.pusher.is_none() {
+        None
+    } else {
+        Some(offers)
+    }
+}
+
+fn polled_follow_event(slug: &str, followers: u64) -> KickEvent {
+    KickEvent {
+        id: format!("follow-poll:{slug}:{}", Utc::now().timestamp_millis()),
+        kind: EventKind::Follow,
+        timestamp: Utc::now(),
+        user: ChatUser {
+            username: String::from("Nuevo seguidor"),
+            display_name: String::from("Nuevo seguidor"),
+            ..Default::default()
+        },
+        amount: followers,
+        ..Default::default()
+    }
+}
+
+fn parse_realtime_bridge_payload(value: &Value) -> AppResult<RealtimeConfig> {
+    match value.get("provider").and_then(Value::as_str) {
+        Some("centrifugo") => {
+            let url = value
+                .get("url")
+                .and_then(Value::as_str)
+                .filter(|url| !url.is_empty())
+                .ok_or_else(|| AppError::Kick(String::from("Centrifugo sin URL")))?;
+            let token = value
+                .get("token")
+                .and_then(Value::as_str)
+                .filter(|token| !token.is_empty())
+                .ok_or_else(|| AppError::Kick(String::from("Centrifugo sin token")))?;
+            Ok(RealtimeConfig::Centrifugo {
+                url: url.to_string(),
+                token: token.to_string(),
+            })
+        }
+        Some("pusher") => {
+            let app_key = value
+                .get("appKey")
+                .and_then(Value::as_str)
+                .filter(|key| !key.is_empty())
+                .ok_or_else(|| AppError::Kick(String::from("Pusher sin app key")))?;
+            let cluster = value
+                .get("cluster")
+                .and_then(Value::as_str)
+                .filter(|cluster| !cluster.is_empty())
+                .unwrap_or("us2");
+            Ok(RealtimeConfig::Pusher {
+                cluster: cluster.to_string(),
+                app_key: app_key.to_string(),
+            })
+        }
+        _ => Err(AppError::Kick(String::from(
+            "respuesta de tiempo real inválida",
+        ))),
+    }
 }
 
 pub fn extract_resolved_channel(slug: &str, body: &Value) -> AppResult<ResolvedChannel> {
@@ -978,10 +1252,14 @@ mod tests {
     }
 
     #[test]
-    fn parse_realtime_pusher_config_reads_cluster_and_key() {
+    fn parse_realtime_connection_reads_centrifugo_and_pusher() {
         let json = serde_json::json!({
             "data": {
                 "connections": [
+                    {
+                        "provider": "centrifugo",
+                        "credentials": { "url": "wss://realtime.us-east-1.platform.kick.com/connection/websocket" }
+                    },
                     {
                         "provider": "pusher",
                         "credentials": {
@@ -993,9 +1271,58 @@ mod tests {
             }
         });
         assert_eq!(
-            parse_realtime_pusher_config(&json),
-            Some((String::from("us2"), String::from("34bf7a0ff419a2a775b9")))
+            parse_realtime_connection(&json),
+            Some(RealtimeOffers {
+                centrifugo: Some(String::from(
+                    "wss://realtime.us-east-1.platform.kick.com/connection/websocket"
+                )),
+                pusher: Some((String::from("us2"), String::from("34bf7a0ff419a2a775b9")))
+            })
         );
+    }
+
+    #[test]
+    fn parse_realtime_connection_rejects_empty_answers() {
+        let json = serde_json::json!({ "data": { "connections": [] } });
+        assert_eq!(parse_realtime_connection(&json), None);
+    }
+
+    #[test]
+    fn polled_follow_event_is_a_follow_for_the_alert_matcher() {
+        let event = polled_follow_event("canal", 42);
+        assert_eq!(event.kind, EventKind::Follow);
+        assert_eq!(event.amount, 42);
+        assert_eq!(event.user.display_name, "Nuevo seguidor");
+        assert!(!event.test);
+
+        let rules = vec![crate::config::AlertRule {
+            id: String::from("follow"),
+            event_kind: EventKind::Follow,
+            enabled: true,
+            title_template: String::from("¡{user} siguió!"),
+            ..Default::default()
+        }];
+        let mut matcher = crate::alerts::AlertMatcher::new();
+        let alert = matcher
+            .match_and_build(&rules, &event, 3877, "token")
+            .expect("la alerta de follow debe dispararse");
+        assert_eq!(alert.title, "¡Nuevo seguidor siguió!");
+    }
+
+    #[test]
+    fn parse_realtime_bridge_payload_reads_centrifugo() {
+        let payload = serde_json::json!({
+            "provider": "centrifugo",
+            "url": "wss://realtime.us-east-1.platform.kick.com/connection/websocket",
+            "token": "jwt"
+        });
+        match parse_realtime_bridge_payload(&payload).expect("config") {
+            RealtimeConfig::Centrifugo { url, token } => {
+                assert!(url.contains("platform.kick.com"));
+                assert_eq!(token, "jwt");
+            }
+            other => panic!("expected centrifugo, got {other:?}"),
+        }
     }
 
     #[ignore]
@@ -1008,12 +1335,12 @@ mod tests {
             .fetch_channel_http("tomas-kj4")
             .await
             .unwrap_or_else(|_| panic!("failed resolving tomas-kj4"));
-        let pusher = client.fetch_realtime_pusher_config(ch.channel_id).await;
+        let realtime = client.negotiate_realtime_http(ch.channel_id).await;
         println!(
-            "RESOLVED slug={} channel_id={} chatroom_id={} pusher={:?}",
-            ch.slug, ch.channel_id, ch.chatroom_id, pusher
+            "RESOLVED slug={} channel_id={} chatroom_id={} realtime={:?}",
+            ch.slug, ch.channel_id, ch.chatroom_id, realtime
         );
         assert_eq!(ch.slug, "tomas-kj4");
-        assert!(pusher.is_some());
+        assert!(realtime.is_some());
     }
 }

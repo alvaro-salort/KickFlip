@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.3.1] - 2026-11-30
+
+### Corregido
+
+- **Chat y comandos en vivo**: Kick migró su feed de Pusher a Centrifugo en octubre de 2026. KickFlip ahora negocia el feed nuevo, pide el token de invitado y se suscribe a las cinco salas del chat. Los mensajes vuelven a disparar comandos como `!hola`, subs, Kicks, raids y canjes.
+- **Alertas de Follow**: Kick dejó de enviar `FollowersUpdated` por el feed en vivo. KickFlip sondea el contador público cada 15 s y dispara la alerta cuando sube, con el nombre genérico «Nuevo seguidor».
+- **Reconexión del feed**: el token se renueva antes de vencer y la conexión se renegocia sola si Kick cierra la sala.
+- **Ajustes**: se quitó el campo manual «Servidor de conexión» (Pusher); el feed en vivo ahora es automático.
+
 ## [1.3.0] - 2026-11-30
 
 ### Agregado
