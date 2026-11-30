@@ -94,7 +94,7 @@ impl Chatbot {
             return None;
         }
         let mut parts = trimmed.splitn(2, char::is_whitespace);
-        let trigger = parts.next()?.to_ascii_lowercase();
+        let trigger = parts.next()?.to_lowercase();
         let args = parts.next().unwrap_or("").trim();
 
         if trigger == "!permit" && event.user.has_at_least(crate::events::ChatRole::Moderator) {
@@ -142,7 +142,11 @@ impl Chatbot {
             }
             let due = match self.timer_last_run.get(&timer.id) {
                 Some(last) => now.duration_since(*last) >= interval,
-                None => true,
+                None => {
+                    // Primer ciclo: arrancar el reloj, no mandar de inmediato.
+                    self.timer_last_run.insert(timer.id.clone(), now);
+                    false
+                }
             };
             if due {
                 self.timer_last_run.insert(timer.id.clone(), now);
@@ -203,11 +207,11 @@ fn parse_permit_command(args: &str) -> Option<CommandAction> {
 }
 
 fn matches_command(cmd: &ChatCommand, trigger_lower: &str) -> bool {
-    cmd.trigger.trim().to_ascii_lowercase() == trigger_lower
+    cmd.trigger.trim().to_lowercase() == trigger_lower
         || cmd
             .aliases
             .iter()
-            .any(|a| a.trim().to_ascii_lowercase() == trigger_lower)
+            .any(|a| a.trim().to_lowercase() == trigger_lower)
 }
 
 pub fn expand_variables(

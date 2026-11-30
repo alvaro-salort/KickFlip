@@ -7,7 +7,8 @@
   const alertQueue = [];
   const ttsQueue = [];
   const MAX_ALERT_QUEUE = 50;
-  const MAX_TTS_QUEUE = 25;
+  const MAX_TTS_QUEUE = 8;
+  const TTS_MAX_AGE_MS = 20000;
 
   let showingAlert = false;
   let playingTts = false;
@@ -475,7 +476,12 @@
   }
 
   function nextTts() {
-    if (playingTts || ttsQueue.length === 0) return;
+    if (playingTts) return;
+    const now = Date.now();
+    while (ttsQueue.length > 0 && now - (ttsQueue[0]._queuedAt ?? now) > TTS_MAX_AGE_MS) {
+      ttsQueue.shift();
+    }
+    if (ttsQueue.length === 0) return;
     playingTts = true;
     const item = ttsQueue.shift();
     const tokenId = ++activeTtsToken;
@@ -556,8 +562,13 @@
     if (msg.type === 'tts' && msg.tts) {
       if (isPreview) return;
       if (ttsQueue.length >= MAX_TTS_QUEUE) ttsQueue.shift();
-      ttsQueue.push(msg.tts);
+      ttsQueue.push({ ...msg.tts, _queuedAt: Date.now() });
       nextTts();
+      return;
+    }
+    if (msg.type === 'ttsClear') {
+      ttsQueue.length = 0;
+      skipTts();
       return;
     }
     if (msg.type === 'ttsSkip') {

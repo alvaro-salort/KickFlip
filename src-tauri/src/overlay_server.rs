@@ -481,7 +481,7 @@ async fn serve_overlay_asset(
     let Some(path) = safe_child(&state.overlays_dir, &file) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    serve_file_with_range(&path, &headers, "public, max-age=3600").await
+    serve_file_with_range(&path, &headers, "no-store").await
 }
 
 async fn serve_sound_file(

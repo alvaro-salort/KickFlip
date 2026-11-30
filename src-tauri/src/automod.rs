@@ -83,22 +83,24 @@ impl AutoMod {
         if msg.is_empty() {
             return None;
         }
+        // Los emote tokens de Kick ([emote:id:nombre]) no son texto del
+        // usuario: sacarlos antes de evaluar palabras y enlaces.
+        let clean_text = strip_kick_emotes(msg);
 
         if cfg.banned_words_rule.enabled {
             self.sync_word_cache(&cfg.banned_words);
-            if let Some(word) = self.matches_banned_word(msg) {
+            if let Some(word) = self.matches_banned_word(&clean_text) {
                 return Some(self.record(event, &cfg.banned_words_rule, format!("Palabra prohibida: {word}")));
             }
         }
 
         if cfg.anti_links_rule.enabled
-            && has_blocked_link(msg, &cfg.allowed_domains)
+            && has_blocked_link(&clean_text, &cfg.allowed_domains)
             && !self.consume_if_permitted(&event.user.username)
         {
             return Some(self.record(event, &cfg.anti_links_rule, String::from("Enlace no permitido")));
         }
 
-        let clean_text = strip_kick_emotes(msg);
         if cfg.anti_caps_rule.enabled
             && is_excessive_caps(&clean_text, cfg.caps_min_length, cfg.caps_max_percent)
         {
@@ -107,7 +109,7 @@ impl AutoMod {
 
         if cfg.anti_spam_rule.enabled
             && (has_excessive_repeats_or_symbols(&clean_text, cfg.max_repeated_chars, cfg.max_symbols)
-                || self.is_duplicate_spam(&event.user.username, msg))
+                || self.is_duplicate_spam(&event.user.username, clean_text.as_ref()))
         {
             return Some(self.record(event, &cfg.anti_spam_rule, String::from("Spam / repetición")));
         }
@@ -132,6 +134,10 @@ impl AutoMod {
     fn is_duplicate_spam(&mut self, username: &str, msg: &str) -> bool {
         let key = username.to_ascii_lowercase();
         let norm = msg.to_lowercase();
+        // "gg", "F" o "jaja" repetidos son conversación normal, no spam.
+        if norm.chars().count() < 8 {
+            return false;
+        }
         let now = Instant::now();
         if self.recent_msgs.len() > 500 && !self.recent_msgs.contains_key(&key) {
             self.recent_msgs
@@ -173,7 +179,7 @@ impl AutoMod {
     fn matches_banned_word(&self, msg: &str) -> Option<String> {
         let lower = msg.to_lowercase();
         for (raw, pat) in &self.compiled_plain_words {
-            if lower.contains(pat) {
+            if contains_word(&lower, pat) {
                 return Some(raw.clone());
             }
         }
@@ -206,6 +212,32 @@ impl AutoMod {
     }
 }
 
+fn contains_word(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let mut offset = 0;
+    while let Some(pos) = haystack[offset..].find(needle) {
+        let start = offset + pos;
+        let end = start + needle.len();
+        let before = haystack[..start].chars().next_back();
+        let after = haystack[end..].chars().next();
+        if before.is_none_or(|c| !c.is_alphanumeric())
+            && after.is_none_or(|c| !c.is_alphanumeric())
+        {
+            return true;
+        }
+        offset = end;
+        while offset < haystack.len() && !haystack.is_char_boundary(offset) {
+            offset += 1;
+        }
+        if offset >= haystack.len() {
+            break;
+        }
+    }
+    false
+}
+
 fn strip_kick_emotes(msg: &str) -> std::borrow::Cow<'_, str> {
     static EMOTE_RE: OnceLock<Regex> = OnceLock::new();
     let re = EMOTE_RE.get_or_init(|| Regex::new(r"\[emote:\d+:[^\]]+\]").expect("emote regex"));
@@ -226,11 +258,21 @@ fn has_blocked_link(msg: &str, allowed_domains: &[String]) -> bool {
         .expect("bare domain regex")
     });
 
-    for re in [explicit_re, bare_re] {
+    for (index, re) in [explicit_re, bare_re].into_iter().enumerate() {
         for caps in re.captures_iter(msg) {
+            let whole = caps.get(0).map(|m| m.as_str()).unwrap_or("");
             let Some(domain) = caps.get(1).map(|m| m.as_str().trim_start_matches("www.").to_ascii_lowercase()) else {
                 continue;
             };
+            // `.es`, `.ar`, `.me`, `.tv` y `.to` son también palabras o
+            // terminaciones normales en español. Sin esquema, `www.` ni una
+            // ruta, no lo tratamos como dominio.
+            if index == 1 && !whole.contains('/') {
+                let tld = domain.rsplit('.').next().unwrap_or("");
+                if tld.chars().count() == 2 {
+                    continue;
+                }
+            }
             let is_allowed = allowed_domains.iter().any(|allowed| {
                 let clean = allowed.trim().trim_start_matches("www.").to_ascii_lowercase();
                 !clean.is_empty() && (domain == clean || domain.ends_with(&format!(".{clean}")))
@@ -323,5 +365,75 @@ mod tests {
             ..Default::default()
         };
         assert!(mod_engine.evaluate(&cfg, &allowed_clip).is_none());
+    }
+
+    fn chat(user: &str, message: &str) -> KickEvent {
+        KickEvent {
+            kind: EventKind::Chat,
+            user: ChatUser {
+                username: user.to_string(),
+                display_name: user.to_string(),
+                roles: vec![ChatRole::Everyone],
+                ..Default::default()
+            },
+            message: message.to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn banned_plain_word_uses_word_boundaries() {
+        let mut mod_engine = AutoMod::new();
+        let mut cfg = AutoModConfig::default();
+        cfg.banned_words_rule.enabled = true;
+        cfg.banned_words = vec![String::from("anal")];
+        assert!(mod_engine.evaluate(&cfg, &chat("v", "hola canal")).is_none());
+        assert!(mod_engine.evaluate(&cfg, &chat("v", "eso es anal")).is_some());
+    }
+
+    #[test]
+    fn emote_tokens_do_not_trigger_banned_words_or_links() {
+        let mut mod_engine = AutoMod::new();
+        let mut cfg = AutoModConfig::default();
+        cfg.banned_words_rule.enabled = true;
+        cfg.banned_words = vec![String::from("spam")];
+        assert!(mod_engine
+            .evaluate(&cfg, &chat("v", "hola [emote:1:spam]"))
+            .is_none());
+
+        let mut links = AutoModConfig::default();
+        links.anti_links_rule.enabled = true;
+        assert!(mod_engine
+            .evaluate(&links, &chat("v", "mira [emote:1:https://spam.com]"))
+            .is_none());
+    }
+
+    #[test]
+    fn short_repeated_messages_are_not_spam() {
+        let mut mod_engine = AutoMod::new();
+        let mut cfg = AutoModConfig::default();
+        cfg.anti_spam_rule.enabled = true;
+        for _ in 0..4 {
+            assert!(mod_engine.evaluate(&cfg, &chat("v", "gg")).is_none());
+        }
+    }
+
+    #[test]
+    fn spanish_sentence_with_dot_is_not_a_link() {
+        let mut mod_engine = AutoMod::new();
+        let mut cfg = AutoModConfig::default();
+        cfg.anti_links_rule.enabled = true;
+        assert!(mod_engine
+            .evaluate(&cfg, &chat("v", "qué bueno.es verdad"))
+            .is_none());
+        assert!(mod_engine
+            .evaluate(&cfg, &chat("v", "dale.ar"))
+            .is_none());
+        assert!(mod_engine
+            .evaluate(&cfg, &chat("v", "entrá a discord.gg/abc"))
+            .is_some());
+        assert!(mod_engine
+            .evaluate(&cfg, &chat("v", "entrá a spam.com"))
+            .is_some());
     }
 }

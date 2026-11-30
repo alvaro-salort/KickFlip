@@ -212,17 +212,17 @@ impl MusicPlayer {
                 return Err(format!("@{requested_by} ya alcanzó el máximo de pedidos en cola."));
             }
             if cfg.max_duration_seconds > 0
-                && (info.duration_secs == 0 || info.duration_secs > cfg.max_duration_seconds)
+                && info.duration_secs > cfg.max_duration_seconds
             {
                 return Err(String::from(
-                    "La canción supera la duración máxima permitida o no se pudo verificar su duración.",
+                    "La canción supera la duración máxima permitida.",
                 ));
             }
-            let hay = format!("{} {}", info.title, info.author).to_ascii_lowercase();
+            let hay = format!("{} {}", info.title, info.author).to_lowercase();
             if cfg
                 .blocked_terms
                 .iter()
-                .any(|term| !term.trim().is_empty() && hay.contains(&term.trim().to_ascii_lowercase()))
+                .any(|term| !term.trim().is_empty() && hay.contains(&term.trim().to_lowercase()))
             {
                 return Err(String::from("Esa canción coincide con un término bloqueado."));
             }
@@ -309,8 +309,8 @@ impl MusicPlayer {
             return None;
         }
         let trimmed = event.message.trim();
-        let lower = trimmed.to_ascii_lowercase();
-        let prefix_lower = prefix.to_ascii_lowercase();
+        let lower = trimmed.to_lowercase();
+        let prefix_lower = prefix.to_lowercase();
         if !lower.starts_with(&prefix_lower) {
             return None;
         }
@@ -353,5 +353,24 @@ mod tests {
         let next = player.advance();
         assert!(next.is_some());
         assert!(player.advance().is_none());
+    }
+
+    #[test]
+    fn unknown_duration_is_not_rejected() {
+        let mut player = MusicPlayer::new();
+        let cfg = MusicConfig {
+            max_duration_seconds: 360,
+            ..Default::default()
+        };
+        let track = YoutubeTrackInfo {
+            video_id: String::from("abc12345678"),
+            title: String::from("Sin duración"),
+            author: String::from("YouTube"),
+            duration_secs: 0,
+            thumbnail_url: String::new(),
+        };
+        assert!(player
+            .enqueue_resolved(track, "skater", &cfg, false)
+            .is_ok());
     }
 }

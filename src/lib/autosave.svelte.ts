@@ -41,6 +41,14 @@ export function createAutosave(saveFn: () => Promise<boolean>, delay = 700) {
     return Promise.resolve();
   }
 
+  function cancel(): void {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (state === 'dirty') state = 'idle';
+  }
+
   function markSaved(): void {
     state = 'saved';
     if (resetTimer) clearTimeout(resetTimer);
@@ -55,6 +63,7 @@ export function createAutosave(saveFn: () => Promise<boolean>, delay = 700) {
     },
     schedule,
     flush,
+    cancel,
     markSaved
   };
 }

@@ -83,6 +83,7 @@ export interface KickStatusSnapshot {
   channelSlug: string;
   channelId: number;
   chatroomId: number;
+  broadcasterUserId: number;
   isLive: boolean;
   viewers: number;
   followers: number;
@@ -92,6 +93,8 @@ export interface KickStatusSnapshot {
   errorMessage: string;
   streamerSession: SessionStatus;
   botSession: SessionStatus;
+  oauthConnected: boolean;
+  oauthUsername: string;
 }
 
 export interface AlertRule {

@@ -1,5 +1,5 @@
 ﻿<script lang="ts">
-  import { untrack } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import NavIcon from '../components/NavIcon.svelte';
   import HelpTip from '../components/HelpTip.svelte';
   import SaveBadge from '../components/SaveBadge.svelte';
@@ -25,6 +25,10 @@
 
   const saver = createAutosave(save);
   const onField = bindAutosave(saver);
+
+  onDestroy(() => {
+    void saver.flush();
+  });
 
   const smtcCoverSrc = $derived.by(() => {
     const raw = music?.smtc.coverUrl ?? '';

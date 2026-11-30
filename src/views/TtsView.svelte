@@ -43,8 +43,23 @@
   const onField = bindAutosave(saver);
 
   const activeVoiceId = $derived(
-    tts.provider === 'fishAudio' ? tts.fishVoiceId : tts.edgeVoiceId
+    tts.provider === 'webSpeech'
+      ? 'system-default'
+      : tts.provider === 'fishAudio'
+        ? tts.fishVoiceId
+        : tts.edgeVoiceId
   );
+
+  // El botón Voz activa / Voz apagada vive en el topbar y cambia config.tts.
+  // Si esta vista está abierta, el switch tiene que seguirlo sin pisarlo.
+  let lastConfigTtsEnabled = $state(untrack(() => config.tts.enabled));
+  $effect(() => {
+    const next = config.tts.enabled;
+    if (next !== lastConfigTtsEnabled) {
+      lastConfigTtsEnabled = next;
+      tts.enabled = next;
+    }
+  });
 
   const providerLabel = $derived(
     tts.provider === 'fishAudio'
@@ -114,6 +129,14 @@
     return await onSave({ ...$state.snapshot(config), tts: snap });
   }
 
+  async function clearQueue(): Promise<void> {
+    try {
+      ttsStatus = await api.clearTtsQueue();
+    } catch (err) {
+      onNotify(String(err), 'error');
+    }
+  }
+
   async function testVoice(): Promise<void> {
     if (testingVoice) return;
     if (ttsStatus.muted) {
@@ -160,6 +183,7 @@
   });
 
   onDestroy(() => {
+    void saver.flush();
     window.removeEventListener('kickflip:local-tts-done', finishVoiceTest);
     if (voiceSearchTimer) {
       clearTimeout(voiceSearchTimer);
@@ -422,7 +446,7 @@
             type="button"
             class="btn btn-danger"
             disabled={ttsStatus.queue.length === 0}
-            onclick={() => api.clearTtsQueue().catch((err) => onNotify(String(err), 'error'))}
+            onclick={clearQueue}
           >
             {t('tts.clearQueue')}
           </button>
@@ -431,6 +455,15 @@
 
       {#if ttsStatus.queue.length === 0}
         <p class="muted queue-empty">No hay mensajes esperando para leerse.</p>
+      {:else}
+        <ul class="queue-list">
+          {#each ttsStatus.queue as item (item.id)}
+            <li class="queue-item">
+              <strong>@{item.username}</strong>
+              <span>{item.text}</span>
+            </li>
+          {/each}
+        </ul>
       {/if}
     </div>
   </div>
@@ -591,6 +624,38 @@
   .icon-btn:hover {
     background-color: var(--bg-elevated);
     color: var(--kick-neon);
+  }
+
+  .queue-list {
+    list-style: none;
+    margin: 10px 0 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 220px;
+    overflow-y: auto;
+  }
+
+  .queue-item {
+    display: flex;
+    gap: 8px;
+    align-items: baseline;
+    padding: 7px 10px;
+    border-radius: var(--radius-sm);
+    background-color: var(--bg-elevated);
+    font-size: var(--text-sm);
+  }
+
+  .queue-item strong {
+    flex-shrink: 0;
+    color: var(--accent);
+  }
+
+  .queue-item span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .queue-empty {

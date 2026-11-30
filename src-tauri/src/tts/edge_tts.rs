@@ -219,7 +219,7 @@ impl EdgeTtsClient {
         let req_id = uuid::Uuid::new_v4().simple().to_string();
         let ssml = build_ssml(clean_voice, speed, pitch, text);
         let ssml_msg = format!(
-            "X-RequestId:{req_id}\r\nContent-Type:application/ssml+xml\r\nX-Timestamp:{timestamp}Z\r\nPath:ssml\r\n\r\n{ssml}"
+            "X-RequestId:{req_id}\r\nContent-Type:application/ssml+xml\r\nX-Timestamp:{timestamp}\r\nPath:ssml\r\n\r\n{ssml}"
         );
         tokio::time::timeout(
             std::time::Duration::from_secs(8),

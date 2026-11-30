@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.3.2] - 2026-11-30
+
+### Corregido
+
+- **Feed en vivo (Centrifugo)**: se procesan los frames con varios mensajes por línea, se responde al ping/pong de Centrifugo v5 (`{"ping":{}}`), los errores de canales secundarios ya no cortan la conexión y el watchdog de inactividad queda siempre activo.
+- **Alertas de Follow**: el parser acepta el contador sin nombre (`FollowersUpdated`), filtra unfollows comparando el total y el cooldown usa el id del evento para que dos seguidores sin nombre no se pisen.
+- **Comandos `!`**: la API oficial recibe `broadcaster_user_id` (el `user_id` del streamer), no el id del canal. Los mensajes manuales de la cuenta OAuth ya no se descartan como si fueran del bot.
+- **Comandos y tildes**: triggers, alias, `!tts`, `!sr`, términos bloqueados y nombres de canjes usan `to_lowercase()`, así `!MÚSICA` coincide con `!música`.
+- **Chatbot**: los timers esperan su primer intervalo, los triggers sin `!` se normalizan al guardar, se pueden editar los alias y el contador `$(count)` no se pisa al guardar.
+- **OAuth**: el refresh conserva `user_id`/`user_name`; el callback atiende conexiones de preconnect en paralelo; el secreto también se lee del entorno en desarrollo; el estado OAuth se refleja en Inicio, Ajustes y el compositor de En vivo.
+- **TTS**: la cola del overlay descarta mensajes viejos (máx. 8 y 20 s), la cola en vivo muestra los mensajes, se puede vaciar de verdad, el switch sigue al topbar, “Voz del sistema” queda seleccionada, `max_queue_size` llega a 50, las alertas respetan el apagado general y se corrigió el timestamp de Edge TTS.
+- **Fish Audio**: cliente con TLS nativo y mensajes de error con el detalle de la API.
+- **Automod**: palabras prohibidas con límites de palabra, emotes ignorados, dominios sueltos en español sin falsos positivos, mensajes cortos repetidos ya no silencian y el probador usa las mismas reglas que el filtro real.
+- **Música**: `!sr` acepta canciones con duración desconocida, usa la cookie de consentimiento en la búsqueda, tiene fallback cuando oEmbed devuelve 401/403 y pausar ya no reinicia el video.
+- **UI**: cancelar “Guardar copia” no pisa el portapapeles; los presets/colores/redes del BRB se autoguardan; el menú “Probar” se cierra; el diagnóstico usa el puerto real; cambiar de canal limpia el feed y los contadores; los assets de overlays ya no quedan cacheados una hora.
+- **Parser**: se aceptan `KicksGiftedEvent` y `ChannelSubscriptionEvent`; los timeouts con `expires_at` ya no se muestran como ban permanente; los roles de seguidor se completan consultando el canal para comandos y TTS.
+
 ## [1.3.1] - 2026-11-30
 
 ### Corregido

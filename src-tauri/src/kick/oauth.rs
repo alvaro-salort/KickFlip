@@ -89,12 +89,20 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-fn client_secret() -> AppResult<&'static str> {
+fn client_secret() -> AppResult<String> {
+    if let Ok(value) = std::env::var("KICK_CLIENT_SECRET") {
+        let trimmed = value.trim();
+        if !trimmed.is_empty() {
+            return Ok(trimmed.to_string());
+        }
+    }
     option_env!("KICK_CLIENT_SECRET")
-        .filter(|s| !s.trim().is_empty())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
         .ok_or_else(|| {
             AppError::Config(String::from(
-                "falta KICK_CLIENT_SECRET en el build (agregalo como secret del repo)",
+                "falta KICK_CLIENT_SECRET en el build (agregalo como secret del repo o en el entorno)",
             ))
         })
 }
@@ -213,10 +221,11 @@ async fn post_token(body: String) -> AppResult<TokenResponse> {
 }
 
 pub async fn exchange_code(code: &str, verifier: &str) -> AppResult<KickTokens> {
+    let secret = client_secret()?;
     let body = url::form_urlencoded::Serializer::new(String::new())
         .append_pair("grant_type", "authorization_code")
         .append_pair("client_id", CLIENT_ID)
-        .append_pair("client_secret", client_secret()?)
+        .append_pair("client_secret", &secret)
         .append_pair("redirect_uri", REDIRECT_URI)
         .append_pair("code_verifier", verifier)
         .append_pair("code", code)
@@ -232,15 +241,19 @@ pub async fn refresh(tokens: &KickTokens) -> AppResult<KickTokens> {
     if tokens.refresh_token.is_empty() {
         return Err(AppError::Kick(String::from("no hay refresh token para renovar")));
     }
+    let secret = client_secret()?;
     let body = url::form_urlencoded::Serializer::new(String::new())
         .append_pair("grant_type", "refresh_token")
         .append_pair("client_id", CLIENT_ID)
-        .append_pair("client_secret", client_secret()?)
+        .append_pair("client_secret", &secret)
         .append_pair("refresh_token", &tokens.refresh_token)
         .finish();
-    let refreshed = post_token(body)
+    let mut refreshed = post_token(body)
         .await?
         .into_tokens(Some(&tokens.refresh_token));
+    // El refresh no devuelve la cuenta: conservar la identidad ya autorizada.
+    refreshed.user_id = tokens.user_id;
+    refreshed.user_name = tokens.user_name.clone();
     if refreshed.access_token.is_empty() {
         return Err(AppError::Kick(String::from("Kick devolvió un token vacío")));
     }
@@ -333,13 +346,33 @@ fn timeout_error() -> AppError {
     AppError::Kick(String::from("timeout esperando la autorización de Kick"))
 }
 
+async fn handle_callback_connection(
+    mut stream: TcpStream,
+    expected_state: String,
+) -> Option<AppResult<String>> {
+    let request = match tokio::time::timeout(CONNECTION_IDLE_TIMEOUT, read_request(&mut stream)).await {
+        Ok(Ok(request)) => request,
+        _ => return None,
+    };
+    let Ok(target) = request_target(&request) else {
+        return None;
+    };
+    if !is_callback_target(target) {
+        write_http(&mut stream, "404 Not Found", "not found").await;
+        return None;
+    }
+    let parsed = parse_callback(target, &expected_state);
+    write_response(&mut stream, parsed.is_ok()).await;
+    Some(parsed)
+}
+
 /// Espera el callback en un listener ya reservado y devuelve el `code`.
 ///
-/// Itera conexiones en vez de tomar la primera: el navegador abre un preconnect
-/// al host del redirect antes de navegar, y ese socket llega vacío. Quedarse
-/// esperando ahí colgaría el login hasta el timeout.
+/// Cada conexión se atiende en su propia tarea: el navegador abre sockets de
+/// preconnect vacíos y, si se leen en serie, bloquean la redirección real.
 pub async fn await_code(listener: &CallbackListener, expected_state: &str) -> AppResult<String> {
     let deadline = tokio::time::Instant::now() + LOGIN_TIMEOUT;
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<AppResult<String>>(8);
 
     loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -347,25 +380,27 @@ pub async fn await_code(listener: &CallbackListener, expected_state: &str) -> Ap
             return Err(timeout_error());
         }
 
-        let mut stream = match tokio::time::timeout(remaining, listener.accept()).await {
-            Ok(Ok(stream)) => stream,
-            Ok(Err(err)) => return Err(err),
-            Err(_) => return Err(timeout_error()),
-        };
-
-        if let Ok(Ok(request)) =
-            tokio::time::timeout(CONNECTION_IDLE_TIMEOUT, read_request(&mut stream)).await
-        {
-            let Ok(target) = request_target(&request) else {
-                continue;
-            };
-            if !is_callback_target(target) {
-                write_http(&mut stream, "404 Not Found", "not found").await;
-                continue;
+        tokio::select! {
+            accepted = tokio::time::timeout(remaining, listener.accept()) => {
+                match accepted {
+                    Ok(Ok(stream)) => {
+                        let tx = tx.clone();
+                        let state = expected_state.to_string();
+                        tokio::spawn(async move {
+                            if let Some(result) = handle_callback_connection(stream, state).await {
+                                let _ = tx.send(result).await;
+                            }
+                        });
+                    }
+                    Ok(Err(err)) => return Err(err),
+                    Err(_) => return Err(timeout_error()),
+                }
             }
-            let parsed = parse_callback(target, expected_state);
-            write_response(&mut stream, parsed.is_ok()).await;
-            return parsed;
+            result = rx.recv() => {
+                if let Some(result) = result {
+                    return result;
+                }
+            }
         }
     }
 }

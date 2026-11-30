@@ -54,12 +54,20 @@ pub struct ResolvedChannel {
     pub slug: String,
     pub channel_id: u64,
     pub chatroom_id: u64,
+    pub broadcaster_user_id: u64,
     pub is_live: bool,
     pub viewers: u64,
     pub followers: u64,
     pub title: String,
     pub category: String,
     pub started_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct UserRoleFlags {
+    follower: bool,
+    subscriber: bool,
+    moderator: bool,
 }
 
 #[derive(Default)]
@@ -93,11 +101,10 @@ pub struct KickClient {
     connect_lock: Mutex<()>,
     eval_locks: [Mutex<()>; 2],
     recent_sent: Mutex<VecDeque<(String, Instant)>>,
+    user_roles: Mutex<HashMap<String, (Instant, UserRoleFlags)>>,
     realtime: Mutex<Option<RealtimeHandle>>,
     poll_task: Mutex<Option<JoinHandle<()>>>,
     state_forward_task: Mutex<Option<JoinHandle<()>>>,
-    /// Username de la cuenta OAuth autorizada (vacío si no hay OAuth).
-    own_username: RwLock<String>,
     pub pending_calls: Arc<PendingBridgeCalls>,
 }
 
@@ -110,21 +117,28 @@ impl KickClient {
             .build()
             .unwrap_or_default();
 
-        let own_username = oauth::load_tokens(&paths)
-            .map(|tokens| tokens.user_name)
+        let tokens = oauth::load_tokens(&paths);
+        let own_username = tokens
+            .as_ref()
+            .map(|tokens| tokens.user_name.clone())
             .unwrap_or_default();
+        let initial_status = KickStatusSnapshot {
+            oauth_connected: tokens.is_some(),
+            oauth_username: own_username,
+            ..Default::default()
+        };
 
         Self {
             http,
             paths,
-            status: Arc::new(RwLock::new(KickStatusSnapshot::default())),
+            status: Arc::new(RwLock::new(initial_status)),
             connect_lock: Mutex::new(()),
             eval_locks: [Mutex::new(()), Mutex::new(())],
             recent_sent: Mutex::new(VecDeque::new()),
+            user_roles: Mutex::new(HashMap::new()),
             realtime: Mutex::new(None),
             poll_task: Mutex::new(None),
             state_forward_task: Mutex::new(None),
-            own_username: RwLock::new(own_username),
             pending_calls: Arc::new(PendingBridgeCalls::default()),
         }
     }
@@ -170,15 +184,11 @@ impl KickClient {
                 .logged_in
                 .then(|| snap.bot_session.username.trim().to_ascii_lowercase())
         };
-        let oauth_user = self.own_username.read().await.trim().to_ascii_lowercase();
 
-        let mut own_users: Vec<String> = Vec::with_capacity(2);
-        if let Some(bot) = bot_user {
-            own_users.push(bot);
-        }
-        if !oauth_user.is_empty() {
-            own_users.push(oauth_user);
-        }
+        // La cuenta OAuth es la del streamer: sus mensajes manuales (por
+        // ejemplo !hola) tienen que seguir el flujo normal. Los mensajes que
+        // manda la app se detectan por texto en `sent_matches`.
+        let own_users: Vec<String> = bot_user.into_iter().collect();
 
         message_is_own(sent_matches, &sender, &own_users)
     }
@@ -206,8 +216,109 @@ impl KickClient {
         }
     }
 
-    pub async fn set_own_username(&self, name: &str) {
-        *self.own_username.write().await = name.to_string();
+    /// Completa los roles que el payload de chat no trae (seguidor, sub, mod)
+    /// consultando el perfil del usuario en el canal. Se cachea 5 minutos y se
+    /// usa solo para comandos, no para cada mensaje del chat.
+    pub async fn enrich_chat_roles(&self, event: &mut KickEvent) {
+        if event.kind != EventKind::Chat
+            || event.test
+            || event.user.username.trim().is_empty()
+            || event.user.has_at_least(crate::events::ChatRole::Moderator)
+        {
+            return;
+        }
+        let slug = self.status.read().await.channel_slug.clone();
+        if slug.is_empty() {
+            return;
+        }
+        let key = format!("{slug}:{}", event.user.username.trim().to_ascii_lowercase());
+        {
+            let cache = self.user_roles.lock().await;
+            if let Some((seen, flags)) = cache.get(&key) {
+                if seen.elapsed() < Duration::from_secs(300) {
+                    apply_role_flags(event, *flags);
+                    return;
+                }
+            }
+        }
+        let mut url = match url::Url::parse(&format!(
+            "https://kick.com/api/v2/channels/{slug}/users"
+        )) {
+            Ok(url) => url,
+            Err(_) => return,
+        };
+        if url
+            .path_segments_mut()
+            .map(|mut segments| {
+                segments.push(&event.user.username);
+            })
+            .is_err()
+        {
+            return;
+        }
+        let url_str = url.to_string();
+        let request = self
+            .http
+            .get(url)
+            .header("Accept", "application/json, text/plain, */*")
+            .header("User-Agent", "Mozilla/5.0")
+            .header("Origin", "https://kick.com")
+            .header("Referer", "https://kick.com/");
+        let body = match tokio::time::timeout(Duration::from_secs(2), request.send()).await {
+            Ok(Ok(resp)) if resp.status().is_success() => match resp.json::<Value>().await {
+                Ok(body) => body,
+                Err(_) => return,
+            },
+            _ => {
+                // Cloudflare puede rechazar el TLS de reqwest; curl.exe sí pasa.
+                let Some((status, raw)) =
+                    tokio::time::timeout(Duration::from_secs(3), curl_request("GET", &url_str, None))
+                        .await
+                        .ok()
+                        .flatten()
+                else {
+                    return;
+                };
+                if !(200..300).contains(&status) {
+                    return;
+                }
+                match serde_json::from_str::<Value>(&raw) {
+                    Ok(body) => body,
+                    Err(_) => return,
+                }
+            }
+        };
+        let flags = UserRoleFlags {
+            follower: body
+                .get("following_since")
+                .is_some_and(|value| !value.is_null()),
+            subscriber: body
+                .get("subscribed_for")
+                .and_then(Value::as_u64)
+                .is_some_and(|months| months > 0),
+            moderator: body
+                .get("is_moderator")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+                || body
+                    .get("is_channel_owner")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+        };
+        {
+            let mut cache = self.user_roles.lock().await;
+            if cache.len() > 1000 {
+                cache.retain(|_, (seen, _)| seen.elapsed() < Duration::from_secs(300));
+            }
+            cache.insert(key, (Instant::now(), flags));
+        }
+        apply_role_flags(event, flags);
+    }
+
+    pub async fn set_oauth_status(&self, connected: bool, name: &str) {
+        let mut guard = self.status.write().await;
+        guard.oauth_connected = connected;
+        guard.oauth_username = name.to_string();
     }
 
     pub async fn set_session_status(&self, kind: SessionKind, session: SessionStatus) {
@@ -277,6 +388,7 @@ impl KickClient {
             guard.channel_slug = resolved.slug.clone();
             guard.channel_id = resolved.channel_id;
             guard.chatroom_id = resolved.chatroom_id;
+            guard.broadcaster_user_id = resolved.broadcaster_user_id;
             guard.is_live = resolved.is_live;
             guard.viewers = resolved.viewers;
             guard.followers = resolved.followers;
@@ -742,9 +854,14 @@ impl KickClient {
         // cuenta autorizada es la que habla (streamer o bot, indistinto).
         if oauth::load_tokens(&self.paths).is_some() {
             let token = oauth::valid_access_token(&self.paths).await?;
+            if snap.broadcaster_user_id == 0 {
+                return Err(AppError::Kick(String::from(
+                    "no se pudo resolver el user_id del streamer; reconectá el canal",
+                )));
+            }
             // Se registra antes de enviar: el eco de Pusher puede llegar primero.
             self.record_sent_message(message).await;
-            return official::send_chat(&token, snap.channel_id, message).await;
+            return official::send_chat(&token, snap.broadcaster_user_id, message).await;
         }
 
         let kind = if snap.bot_session.logged_in {
@@ -1074,13 +1191,25 @@ fn parse_realtime_connection(body: &Value) -> Option<RealtimeOffers> {
     }
 }
 
+fn apply_role_flags(event: &mut KickEvent, flags: UserRoleFlags) {
+    for (enabled, role) in [
+        (flags.follower, crate::events::ChatRole::Follower),
+        (flags.subscriber, crate::events::ChatRole::Subscriber),
+        (flags.moderator, crate::events::ChatRole::Moderator),
+    ] {
+        if enabled && !event.user.roles.contains(&role) {
+            event.user.roles.push(role);
+        }
+    }
+}
+
 fn polled_follow_event(slug: &str, followers: u64) -> KickEvent {
     KickEvent {
         id: format!("follow-poll:{slug}:{}", Utc::now().timestamp_millis()),
         kind: EventKind::Follow,
         timestamp: Utc::now(),
         user: ChatUser {
-            username: String::from("Nuevo seguidor"),
+            username: String::new(),
             display_name: String::from("Nuevo seguidor"),
             ..Default::default()
         },
@@ -1145,6 +1274,15 @@ pub fn extract_resolved_channel(slug: &str, body: &Value) -> AppResult<ResolvedC
         .and_then(|c| c.get("id"))
         .and_then(Value::as_u64)
         .ok_or_else(|| AppError::Kick(format!("chatroom not found for @{slug}")))?;
+    let broadcaster_user_id = body
+        .get("user_id")
+        .and_then(Value::as_u64)
+        .or_else(|| {
+            body.get("user")
+                .and_then(|user| user.get("id"))
+                .and_then(Value::as_u64)
+        })
+        .unwrap_or(0);
 
     let livestream = body.get("livestream");
     let is_live = livestream
@@ -1191,6 +1329,7 @@ pub fn extract_resolved_channel(slug: &str, body: &Value) -> AppResult<ResolvedC
         slug: canonical_slug,
         channel_id,
         chatroom_id,
+        broadcaster_user_id,
         is_live,
         viewers,
         followers,
@@ -1208,6 +1347,7 @@ mod tests {
     fn extract_resolved_channel_reads_live_metadata() {
         let json = serde_json::json!({
             "id": 98765,
+            "user_id": 43210,
             "slug": "tomas-kj4",
             "followers_count": 4321,
             "chatroom": { "id": 55511 },
@@ -1223,6 +1363,7 @@ mod tests {
         assert_eq!(resolved.slug, "tomas-kj4");
         assert_eq!(resolved.channel_id, 98765);
         assert_eq!(resolved.chatroom_id, 55511);
+        assert_eq!(resolved.broadcaster_user_id, 43210);
         assert!(resolved.is_live);
         assert_eq!(resolved.viewers, 120);
         assert_eq!(resolved.followers, 4321);
@@ -1323,6 +1464,32 @@ mod tests {
             }
             other => panic!("expected centrifugo, got {other:?}"),
         }
+    }
+
+    #[ignore]
+    #[tokio::test]
+    async fn live_enriches_follower_roles() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = AppPaths::from_root(dir.path()).expect("paths");
+        let client = KickClient::new(paths);
+        client.status.write().await.channel_slug = String::from("absi");
+        let mut event = KickEvent {
+            kind: EventKind::Chat,
+            user: ChatUser {
+                username: String::from("xothman1"),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        client.enrich_chat_roles(&mut event).await;
+        assert!(
+            event
+                .user
+                .roles
+                .contains(&crate::events::ChatRole::Follower),
+            "roles: {:?}",
+            event.user.roles
+        );
     }
 
     #[ignore]

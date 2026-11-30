@@ -47,7 +47,11 @@
   const activeCommandsCount = $derived(config.chatbot.commands.filter((c) => c.enabled).length);
 
   const connected = $derived(status.state === 'connected');
-  const sessionReady = $derived(status.streamerSession.loggedIn || status.botSession.loggedIn);
+  const sessionReady = $derived(
+    status.oauthConnected ||
+      status.streamerSession.loggedIn ||
+      status.botSession.loggedIn
+  );
   const voiceReady = $derived(config.tts.enabled);
   const alertsReady = $derived(!config.overlays.alertsPaused && activeAlertsCount > 0);
   const musicReady = $derived(config.music.smtcEnabled || config.music.requestsEnabled);
@@ -198,7 +202,9 @@
               <p class="muted">
                 {status.streamerSession.loggedIn
                   ? `Streamer conectado (@${status.streamerSession.username})${status.botSession.loggedIn ? ` · Bot @${status.botSession.username}` : ''}`
-                  : 'Conectá tu cuenta para enviar mensajes y moderar.'}
+                  : status.oauthConnected
+                    ? `Cuenta autorizada (@${status.oauthUsername})${status.botSession.loggedIn ? ` · Bot @${status.botSession.username}` : ''}`
+                    : 'Conectá tu cuenta para enviar mensajes y moderar.'}
               </p>
             </div>
           </div>

@@ -77,10 +77,11 @@ impl AlertMatcher {
 }
 
 fn cooldown_key(rule: &AlertRule, event: &KickEvent) -> String {
-    let who = if event.user.username.is_empty() {
-        "anon"
+    let who = event.user.username.trim();
+    let who = if who.is_empty() || who.eq_ignore_ascii_case("nuevo seguidor") {
+        event.id.as_str()
     } else {
-        &event.user.username
+        who
     };
     format!("{}:{}", rule.id, who)
 }
@@ -147,12 +148,12 @@ fn specificity(rule: &AlertRule) -> u64 {
 }
 
 pub fn reward_matches(pattern: &str, title: &str, reward_id: &str) -> bool {
-    let clean = pattern.trim().to_ascii_lowercase();
+    let clean = pattern.trim().to_lowercase();
     if clean.is_empty() || clean == "*" {
         return true;
     }
-    let title_low = title.trim().to_ascii_lowercase();
-    let id_low = reward_id.trim().to_ascii_lowercase();
+    let title_low = title.trim().to_lowercase();
+    let id_low = reward_id.trim().to_lowercase();
     if !clean.contains('*') {
         return clean == title_low || (!id_low.is_empty() && clean == id_low);
     }
@@ -220,16 +221,24 @@ fn build_triggered_alert(
         (String::new(), String::new())
     };
 
-    let media_url = if rule.media_file.is_empty() {
+    let media_file = rule.media_file.trim();
+    let media_url = if media_file.is_empty() {
         String::new()
+    } else if media_file.starts_with("http://") || media_file.starts_with("https://") {
+        media_file.to_string()
     } else {
         format!(
             "http://127.0.0.1:{}/media/{}?token={}",
-            overlay_port, rule.media_file, overlay_token
+            overlay_port, media_file, overlay_token
         )
     };
-    let media_is_video = rule.media_file.to_ascii_lowercase().ends_with(".webm")
-        || rule.media_file.to_ascii_lowercase().ends_with(".mp4");
+    let media_lower = media_file
+        .to_ascii_lowercase()
+        .split('?')
+        .next()
+        .unwrap_or("")
+        .to_string();
+    let media_is_video = media_lower.ends_with(".webm") || media_lower.ends_with(".mp4");
 
     let title = render_template(&rule.title_template, event);
     let subtitle = render_template(&rule.subtitle_template, event);
@@ -355,5 +364,56 @@ mod tests {
         let mut matcher = AlertMatcher::new();
         assert!(matcher.match_and_build(&rules, &event, 3877, "t").is_some());
         assert!(matcher.match_and_build(&rules, &event, 3877, "t").is_none());
+    }
+
+    #[test]
+    fn external_media_urls_are_not_rewritten_to_local_server() {
+        let rule = AlertRule {
+            id: String::from("follow"),
+            event_kind: EventKind::Follow,
+            media_file: String::from("https://media.tenor.com/abc/kickflip.gif"),
+            ..Default::default()
+        };
+        let event = KickEvent {
+            kind: EventKind::Follow,
+            ..Default::default()
+        };
+        let alert = build_triggered_alert(&rule, &event, 3877, "tok");
+        assert_eq!(
+            alert.media_url,
+            "https://media.tenor.com/abc/kickflip.gif"
+        );
+        assert!(!alert.media_is_video);
+    }
+
+    #[test]
+    fn unnamed_followers_do_not_share_cooldown_key() {
+        let rules = vec![AlertRule {
+            id: String::from("follow"),
+            event_kind: EventKind::Follow,
+            cooldown_seconds: 60,
+            ..Default::default()
+        }];
+        let first = KickEvent {
+            id: String::from("follow-1"),
+            kind: EventKind::Follow,
+            user: ChatUser {
+                display_name: String::from("Nuevo seguidor"),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let second = KickEvent {
+            id: String::from("follow-2"),
+            kind: EventKind::Follow,
+            user: ChatUser {
+                display_name: String::from("Nuevo seguidor"),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut matcher = AlertMatcher::new();
+        assert!(matcher.match_and_build(&rules, &first, 3877, "t").is_some());
+        assert!(matcher.match_and_build(&rules, &second, 3877, "t").is_some());
     }
 }

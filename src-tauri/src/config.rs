@@ -792,10 +792,28 @@ fn normalize_config(config: &mut AppConfig) {
     }
     config.channel_slug = sanitize_channel_slug(&config.channel_slug);
     config.tts.max_chars = config.tts.max_chars.clamp(20, 500);
-    config.tts.max_queue_size = config.tts.max_queue_size.clamp(1, 25);
+    config.tts.max_queue_size = config.tts.max_queue_size.clamp(1, 50);
     config.tts.speed = config.tts.speed.clamp(0.5, 2.0);
     config.tts.pitch = config.tts.pitch.clamp(-50, 50);
     config.tts.volume = config.tts.volume.clamp(0.0, 1.0);
+    for cmd in &mut config.chatbot.commands {
+        cmd.trigger = normalize_command_trigger(&cmd.trigger);
+        for alias in &mut cmd.aliases {
+            *alias = normalize_command_trigger(alias);
+        }
+        cmd.aliases.retain(|alias| !alias.is_empty() && alias != &cmd.trigger);
+        let mut seen = std::collections::HashSet::new();
+        cmd.aliases.retain(|alias| seen.insert(alias.clone()));
+    }
+}
+
+fn normalize_command_trigger(raw: &str) -> String {
+    let trimmed = raw.trim().to_lowercase();
+    if trimmed.is_empty() || trimmed.starts_with('!') {
+        trimmed
+    } else {
+        format!("!{trimmed}")
+    }
 }
 
 pub fn sanitize_channel_slug(raw: &str) -> String {
@@ -904,5 +922,20 @@ mod tests {
 
         let reloaded = ConfigStore::load(paths).expect("reload");
         assert_eq!(reloaded.snapshot().await.channel_slug, "elspreen");
+    }
+
+    #[test]
+    fn normalize_caps_tts_queue_and_prefixes_chat_commands() {
+        let mut cfg = AppConfig::default();
+        cfg.tts.max_queue_size = 50;
+        cfg.chatbot.commands = vec![ChatCommand {
+            trigger: String::from("hola"),
+            aliases: vec![String::from("saludo"), String::from("hola")],
+            ..Default::default()
+        }];
+        normalize_config(&mut cfg);
+        assert_eq!(cfg.tts.max_queue_size, 50);
+        assert_eq!(cfg.chatbot.commands[0].trigger, "!hola");
+        assert_eq!(cfg.chatbot.commands[0].aliases, vec![String::from("!saludo")]);
     }
 }

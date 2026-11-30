@@ -290,8 +290,26 @@ async fn process_single_event(
     yt_resolver: &music::youtube::YoutubeResolver,
     labels: &Arc<Mutex<LabelSnapshot>>,
     recent: &Arc<Mutex<VecDeque<KickEvent>>>,
-    event: KickEvent,
+    mut event: KickEvent,
 ) {
+    let cfg = config_store.snapshot_arc().await;
+    let needs_roles = event.kind == EventKind::Chat
+        && !event.test
+        && (event.message.trim_start().starts_with('!')
+            || (cfg.tts.enabled
+                && cfg.tts.trigger_mode == config::TtsTriggerMode::AllChat
+                && cfg.tts.min_role == crate::events::ChatRole::Follower));
+    if needs_roles {
+        kick.enrich_chat_roles(&mut event).await;
+    }
+    if event.kind == EventKind::Follow && !event.test {
+        // Los eventos sin nombre pueden ser follows o unfollows. Solo dejamos
+        // pasar los que suben el contador; los repetidos ya los cubre el poll.
+        let current = kick.status().await.followers;
+        if event.amount > 0 && event.amount <= current {
+            return;
+        }
+    }
     // Store recent events (unless it's a deletion tombstone) and emit to frontend UI
     if event.kind != EventKind::MessageDeleted {
         let mut guard = recent.lock().await;
@@ -312,7 +330,6 @@ async fn process_single_event(
         kick.note_follow(event.amount).await;
     }
 
-    let cfg = config_store.snapshot_arc().await;
     let (overlay_port, overlay_token) = {
         let ov = overlay.lock().await;
         (ov.port(), ov.token().await)
@@ -1067,7 +1084,8 @@ async fn start_kick_oauth(
     let tokens = kick::oauth::login(&app, state.config_store.paths())
         .await
         .map_err(String::from)?;
-    state.kick.set_own_username(&tokens.user_name).await;
+    state.kick.set_oauth_status(true, &tokens.user_name).await;
+    let _ = app.emit("kickflip:status", &state.kick.status().await);
     Ok(KickOAuthStatus::from_tokens(Some(tokens)))
 }
 
@@ -1080,10 +1098,12 @@ async fn kick_oauth_status(state: State<'_, Arc<AppRuntime>>) -> Result<KickOAut
 
 #[tauri::command]
 async fn disconnect_kick_oauth(
+    app: AppHandle,
     state: State<'_, Arc<AppRuntime>>,
 ) -> Result<KickOAuthStatus, String> {
     kick::oauth::clear_tokens(state.config_store.paths());
-    state.kick.set_own_username("").await;
+    state.kick.set_oauth_status(false, "").await;
+    let _ = app.emit("kickflip:status", &state.kick.status().await);
     Ok(KickOAuthStatus::from_tokens(None))
 }
 
@@ -1292,6 +1312,12 @@ async fn clear_tts_queue(
 ) -> Result<TtsStatus, String> {
     let st = state.tts.clear_queue().await;
     let _ = app.emit("kickflip:tts-status", &st);
+    state.overlay.lock().await.broadcast_to(
+        "alerts",
+        &serde_json::json!({
+            "type": "ttsClear"
+        }),
+    );
     Ok(st)
 }
 

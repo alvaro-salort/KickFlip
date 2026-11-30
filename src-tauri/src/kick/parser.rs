@@ -24,12 +24,12 @@ pub fn parse_kick_event(event_name: &str, data: &Value) -> Option<KickEvent> {
     let normalized = normalize_event_name(event_name);
     match normalized.as_str() {
         "chatmessageevent" => parse_chat_message(data),
-        "subscriptionevent" => parse_subscription(data),
+        "subscriptionevent" | "channelsubscriptionevent" => parse_subscription(data),
         "giftedsubscriptionsevent" => parse_gifted_subs(data),
         "followersupdated" => parse_followers_updated(data),
         "streamhostevent" => parse_stream_host(data),
         "rewardredeemedevent" => parse_reward_redeemed(data),
-        "kicksgifted" | "kicks.gifted" => parse_kicks_gifted(data),
+        "kicksgifted" | "kicks.gifted" | "kicksgiftedevent" => parse_kicks_gifted(data),
         "messagedeletedevent" => parse_message_deleted(data),
         "userbannedevent" => parse_user_banned(data),
         _ => None,
@@ -65,7 +65,8 @@ fn deterministic_event_id(kind_tag: &str, data: &Value, parts: &[&str]) -> Strin
     if let Some(explicit) = str_field(data, &["id", "uuid", "event_id"]) {
         return format!("{kind_tag}:{explicit}");
     }
-    let ts = str_field(data, &["created_at", "timestamp", "gifted_at"]).unwrap_or_default();
+    let ts = str_field(data, &["created_at", "timestamp", "gifted_at"])
+        .unwrap_or_else(|| format!("t{}", Utc::now().timestamp() / 5));
     let mut hasher = Sha256::new();
     hasher.update(kind_tag.as_bytes());
     hasher.update(b"|");
@@ -138,35 +139,38 @@ fn parse_gifted_subs(data: &Value) -> Option<KickEvent> {
 }
 
 fn parse_followers_updated(data: &Value) -> Option<KickEvent> {
-    match data.get("followed").and_then(Value::as_bool) {
-        Some(false) => return None,
-        Some(true) => {}
-        None => {
-            // If 'followed' is omitted, require a named follower so count-only unfollows don't trigger Follow alerts
-            let has_name = str_field(data, &["username"])
-                .or_else(|| nested_str(data, "follower", "username"))
-                .is_some_and(|s| !s.trim().is_empty());
-            if !has_name {
-                return None;
-            }
-        }
+    if data.get("followed").and_then(Value::as_bool) == Some(false) {
+        return None;
     }
     let username = str_field(data, &["username"])
         .or_else(|| nested_str(data, "follower", "username"))
-        .unwrap_or_else(|| String::from("Nuevo seguidor"));
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty());
     let followers = data
         .get("followersCount")
         .or_else(|| data.get("followers_count"))
-        .and_then(Value::as_u64)
+        .and_then(|value| {
+            value
+                .as_u64()
+                .or_else(|| value.as_str().and_then(|raw| raw.trim().parse::<u64>().ok()))
+        })
         .unwrap_or(0);
-    let id = deterministic_event_id("follow", data, &[&username, &followers.to_string()]);
+    // Kick manda el contador sin nombre en el feed público. Si tampoco hay
+    // contador ni nombre, no hay forma de saber que pasó.
+    if username.is_none() && followers == 0 {
+        return None;
+    }
+    let display_name = username
+        .clone()
+        .unwrap_or_else(|| String::from("Nuevo seguidor"));
+    let id = deterministic_event_id("follow", data, &[&display_name, &followers.to_string()]);
 
     Some(KickEvent {
         id,
         kind: EventKind::Follow,
         user: ChatUser {
-            username: username.clone(),
-            display_name: username,
+            username: username.unwrap_or_default(),
+            display_name,
             ..Default::default()
         },
         amount: followers,
@@ -282,12 +286,23 @@ fn parse_user_banned(data: &Value) -> Option<KickEvent> {
     let username = nested_str(data, "user", "username")
         .or_else(|| str_field(data, &["username"]))
         .unwrap_or_default();
+    let expires_at = data
+        .get("expires_at")
+        .and_then(Value::as_str)
+        .and_then(parse_iso_timestamp);
     let duration_secs = data
         .get("duration")
         .and_then(Value::as_u64)
         .map(|mins| mins.saturating_mul(60))
-        .unwrap_or(0);
-    let permanent = data.get("permanent").and_then(Value::as_bool).unwrap_or(duration_secs == 0);
+        .unwrap_or_else(|| {
+            expires_at
+                .map(|until| (until - Utc::now()).num_seconds().max(0) as u64)
+                .unwrap_or(0)
+        });
+    let permanent = data
+        .get("permanent")
+        .and_then(Value::as_bool)
+        .unwrap_or_else(|| expires_at.is_none() && duration_secs == 0);
     Some(KickEvent {
         kind: EventKind::ModAction,
         user: ChatUser {
@@ -316,26 +331,35 @@ fn parse_user(sender: &Value) -> ChatUser {
 
     let mut roles = vec![ChatRole::Everyone];
     let mut badges = Vec::new();
-    if let Some(badge_list) = identity.get("badges").and_then(Value::as_array) {
-        for badge in badge_list {
-            let b_type = badge
-                .get("type")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            if !b_type.is_empty() {
-                badges.push(b_type.clone());
-            }
-            match b_type.as_str() {
-                "broadcaster" => roles.push(ChatRole::Broadcaster),
-                "moderator" => roles.push(ChatRole::Moderator),
-                "vip" => roles.push(ChatRole::Vip),
-                "subscriber" | "sub_gifter" => roles.push(ChatRole::Subscriber),
-                "founder" => roles.push(ChatRole::Founder),
-                "og" => roles.push(ChatRole::Og),
-                "follower" => roles.push(ChatRole::Follower),
-                _ => {}
-            }
+    for badge in identity.get("badges").and_then(Value::as_array).into_iter().flatten() {
+        let b_type = badge
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !b_type.is_empty() {
+            badges.push(b_type.clone());
+        }
+        match b_type.as_str() {
+            "broadcaster" => roles.push(ChatRole::Broadcaster),
+            "moderator" => roles.push(ChatRole::Moderator),
+            "vip" => roles.push(ChatRole::Vip),
+            "subscriber" | "sub_gifter" => roles.push(ChatRole::Subscriber),
+            "founder" => roles.push(ChatRole::Founder),
+            "og" => roles.push(ChatRole::Og),
+            "follower" => roles.push(ChatRole::Follower),
+            _ => {}
+        }
+    }
+    for (key, role) in [
+        ("is_broadcaster", ChatRole::Broadcaster),
+        ("is_channel_owner", ChatRole::Broadcaster),
+        ("is_moderator", ChatRole::Moderator),
+        ("is_vip", ChatRole::Vip),
+        ("is_subscribed", ChatRole::Subscriber),
+    ] {
+        if sender.get(key).and_then(Value::as_bool) == Some(true) && !roles.contains(&role) {
+            roles.push(role);
         }
     }
 
@@ -414,5 +438,48 @@ mod tests {
         assert_eq!(reward_ev.kind, EventKind::Reward);
         assert_eq!(reward_ev.reward_title, "Leer TTS");
         assert_eq!(reward_ev.amount, 250);
+    }
+
+    #[test]
+    fn accepts_count_only_follow_events() {
+        let data = serde_json::json!({ "followersCount": 123 });
+        let event = parse_kick_event("App\\Events\\FollowersUpdated", &data).expect("follow");
+        assert_eq!(event.kind, EventKind::Follow);
+        assert_eq!(event.amount, 123);
+        assert_eq!(event.user.username, "");
+        assert_eq!(event.user.display_name, "Nuevo seguidor");
+    }
+
+    #[test]
+    fn parses_event_suffix_aliases() {
+        let kicks = parse_kick_event(
+            "App\\Events\\KicksGiftedEvent",
+            &serde_json::json!({
+                "sender": { "username": "fan1" },
+                "gift": { "amount": 50, "name": "Kick" }
+            }),
+        )
+        .expect("kicks");
+        assert_eq!(kicks.kind, EventKind::Kicks);
+
+        let sub = parse_kick_event(
+            "App\\Events\\ChannelSubscriptionEvent",
+            &serde_json::json!({ "username": "sub1", "months": 2 }),
+        )
+        .expect("sub");
+        assert_eq!(sub.kind, EventKind::Sub);
+        assert_eq!(sub.months, 2);
+    }
+
+    #[test]
+    fn timeout_with_expires_at_is_not_a_permanent_ban() {
+        let expires = (Utc::now() + chrono::Duration::minutes(5)).to_rfc3339();
+        let data = serde_json::json!({
+            "user": { "username": "troll" },
+            "expires_at": expires
+        });
+        let event = parse_kick_event("UserBannedEvent", &data).expect("ban");
+        assert_eq!(event.mod_action, "timeout");
+        assert!(event.duration_secs > 0);
     }
 }

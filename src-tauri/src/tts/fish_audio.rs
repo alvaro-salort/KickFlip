@@ -57,6 +57,7 @@ pub struct FishAudioClient {
 impl FishAudioClient {
     pub fn new() -> Self {
         let http = reqwest::Client::builder()
+            .use_native_tls()
             .timeout(std::time::Duration::from_secs(12))
             .build()
             .unwrap_or_default();
@@ -248,7 +249,12 @@ impl FishAudioClient {
             .await?;
 
         if !resp.status().is_success() {
-            return Err(AppError::Tts(format!("fish audio http {}", resp.status())));
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            let detail = body.chars().take(200).collect::<String>();
+            return Err(AppError::Tts(format!(
+                "fish audio http {status}: {detail}"
+            )));
         }
         let bytes = resp.bytes().await?;
         if bytes.is_empty() {

@@ -250,6 +250,7 @@ function createMockBoot(): AppBootPayload {
       channelSlug: cfg.channelSlug,
       channelId: 0,
       chatroomId: 0,
+      broadcasterUserId: 0,
       isLive: false,
       viewers: 0,
       followers: 0,
@@ -258,7 +259,9 @@ function createMockBoot(): AppBootPayload {
       startedAt: null,
       errorMessage: '',
       streamerSession: { loggedIn: false, username: '' },
-      botSession: { loggedIn: false, username: '' }
+      botSession: { loggedIn: false, username: '' },
+      oauthConnected: false,
+      oauthUsername: ''
     },
     overlayBaseUrl: 'http://127.0.0.1:3877',
     recentEvents: [],

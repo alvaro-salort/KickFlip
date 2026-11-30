@@ -1,5 +1,5 @@
 ﻿<script lang="ts">
-  import { untrack } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import NavIcon from '../components/NavIcon.svelte';
   import HelpTip from '../components/HelpTip.svelte';
   import SaveBadge from '../components/SaveBadge.svelte';
@@ -25,6 +25,10 @@
 
   const saver = createAutosave(save);
   const onField = bindAutosave(saver);
+
+  onDestroy(() => {
+    void saver.flush();
+  });
 
   const mode = $derived.by<Mode>(() => {
     const banned = automod.bannedWordsRule.enabled;
@@ -52,6 +56,38 @@
       .filter(Boolean)
   );
 
+  function stripEmotes(text: string): string {
+    return text.replace(/\[emote:\d+:[^\]]+\]/g, '');
+  }
+
+  function containsWord(text: string, word: string): boolean {
+    if (!word) return false;
+    const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(^|[^\\p{L}\\p{N}])${escaped}([^\\p{L}\\p{N}]|$)`, 'iu').test(text);
+  }
+
+  function findLinks(text: string): string[] {
+    const explicit = text.match(/(?:https?:\/\/|www\.)\S+/gi) ?? [];
+    const bare =
+      text.match(
+        /\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|net|org|io|gg|tv|xyz|me|co|es|ar|br|mx|cl|live|stream|app|dev|site|shop|store|club|info|biz|ai|ly|to|cc)(?:\/\S*)?\b/gi
+      ) ?? [];
+    return [...explicit, ...bare].filter((link) => {
+      if (/^https?:\/\/|^www\./i.test(link)) return true;
+      if (link.includes('/')) return true;
+      const tld = link.split('.').pop() ?? '';
+      return tld.length !== 2;
+    });
+  }
+
+  function domainOf(link: string): string {
+    return link
+      .replace(/^https?:\/\//i, '')
+      .replace(/^www\./i, '')
+      .split('/')[0]
+      .toLowerCase();
+  }
+
   const MODE_COPY: Record<Mode, string> = {
     off: 'No se filtra nada.',
     relaxed: 'Borra links. No silencia a nadie.',
@@ -68,7 +104,7 @@
 
   const verdict = $derived.by<Verdict>(() => {
     if (!automod.enabled) return { issues: [], action: 'none', seconds: 0 };
-    const text = probe;
+    const text = stripEmotes(probe);
     const lower = text.toLowerCase();
     const issues: string[] = [];
     let action: ModActionKind | 'none' = 'none';
@@ -83,10 +119,12 @@
 
     const links = automod.antiLinksRule;
     if (links.enabled) {
-      const found = lower.match(/https?:\/\/\S+|www\.\S+/g) ?? [];
-      const forbidden = found.some(
-        (link) => !allowedDomains.some((domain) => domain && link.includes(domain))
-      );
+      const forbidden = findLinks(text).some((link) => {
+        const domain = domainOf(link);
+        return !allowedDomains.some(
+          (allowed) => domain === allowed || domain.endsWith(`.${allowed}`)
+        );
+      });
       if (forbidden) {
         issues.push('Tiene un enlace no permitido');
         takeAction(links.action, links.timeoutSeconds);
@@ -94,27 +132,39 @@
     }
 
     if (automod.bannedWordsRule.enabled) {
-      const hit = bannedWords.find((word) => lower.includes(word));
+      const hit = bannedWords.find((word) => containsWord(lower, word));
       if (hit) {
-        issues.push(`Usa una palabra prohibida: “${hit}”`);
+        issues.push(`Usa una palabra prohibida: "${hit}"`);
         takeAction(automod.bannedWordsRule.action, automod.bannedWordsRule.timeoutSeconds);
       }
     }
 
-    if (automod.antiCapsRule.enabled && text.length >= automod.capsMinLength) {
-      const letters = text.replace(/[^\p{L}]/gu, '');
+    const letters = text.replace(/[^\p{L}]/gu, '');
+    if (automod.antiCapsRule.enabled && letters.length >= Math.max(4, automod.capsMinLength)) {
       const upper = letters.replace(/[^\p{Lu}]/gu, '').length;
-      const percent = letters.length ? Math.round((upper / letters.length) * 100) : 0;
-      if (percent >= automod.capsMaxPercent) {
+      const percent = Math.floor((upper / letters.length) * 100);
+      if (percent > automod.capsMaxPercent) {
         issues.push(`Tiene ${percent}% de mayúsculas`);
         takeAction(automod.antiCapsRule.action, automod.antiCapsRule.timeoutSeconds);
       }
     }
 
     if (automod.antiSpamRule.enabled) {
-      const repeated = new RegExp(`(.)\\1{${Math.max(3, automod.maxRepeatedChars - 1)},}`).test(text);
-      const symbols = (text.match(/[!?.,;:¡¿*#$%&@^~]/g) ?? []).length;
-      if (repeated || symbols > automod.maxSymbols) {
+      let streak = 1;
+      let maxStreak = 1;
+      let prev = '';
+      for (const ch of text) {
+        if (ch === prev) {
+          streak += 1;
+          maxStreak = Math.max(maxStreak, streak);
+        } else {
+          prev = ch;
+          streak = 1;
+        }
+      }
+      const repeated = maxStreak > Math.max(4, automod.maxRepeatedChars);
+      const symbols = (text.match(/[^\p{L}\p{N}\s]/gu) ?? []).length;
+      if (repeated || symbols > Math.max(5, automod.maxSymbols)) {
         issues.push(repeated ? 'Repite letras en exceso' : 'Tiene demasiados símbolos');
         takeAction(automod.antiSpamRule.action, automod.antiSpamRule.timeoutSeconds);
       }

@@ -79,6 +79,7 @@
   ];
 
   onDestroy(() => {
+    void saver.flush();
     if (testTimer) {
       clearTimeout(testTimer);
       testTimer = null;

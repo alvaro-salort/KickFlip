@@ -19,6 +19,7 @@
   interface Props {
     config: AppConfig;
     status: KickStatusSnapshot;
+    overlayBaseUrl: string;
     onSave: (next: AppConfig) => Promise<boolean>;
     onUpdateStatus: (next: KickStatusSnapshot) => void;
     onUpdateAvailable: (ev: UpdateAvailableEvent) => void;
@@ -29,6 +30,7 @@
   let {
     config,
     status,
+    overlayBaseUrl,
     onSave,
     onUpdateStatus,
     onUpdateAvailable,
@@ -54,7 +56,7 @@
   let oauthBusy = $state(false);
   let probing = $state(false);
 
-  const overlayUrl = $derived(`http://127.0.0.1:${draft.overlayPort}`);
+  const overlayUrl = $derived(overlayBaseUrl);
 
   const dirty = $derived(
     draft.overlayPort !== config.overlayPort ||
@@ -72,7 +74,7 @@
 
   onMount(() => {
     void refreshOauth();
-    void checkOverlayServer(`http://127.0.0.1:${config.overlayPort}`);
+    void checkOverlayServer(overlayBaseUrl);
   });
 
   async function runDiagnostics(): Promise<void> {
@@ -220,6 +222,8 @@
           onNotify('Copia guardada en disco');
           return;
         }
+        // El usuario canceló el selector: no pisar el portapapeles.
+        return;
       } catch {
         // Fallback al portapapeles si falla el selector de archivo
       }
@@ -314,7 +318,9 @@
         <strong>
           {status.streamerSession.loggedIn
             ? `@${status.streamerSession.username}`
-            : 'sin iniciar sesión'}
+            : status.oauthConnected
+              ? `@${status.oauthUsername} (OAuth)`
+              : 'sin iniciar sesión'}
         </strong>
         {#if status.botSession.loggedIn}
           <span class="muted">· Bot @{status.botSession.username}</span>
@@ -343,7 +349,9 @@
               <div class="muted">
                 {status.streamerSession.loggedIn
                   ? `Conectado como @${status.streamerSession.username}`
-                  : 'Sin iniciar sesión'}
+                  : status.oauthConnected
+                    ? `Autorizado como @${status.oauthUsername} (OAuth)`
+                    : 'Sin iniciar sesión'}
               </div>
             </div>
             <div class="inline-row">

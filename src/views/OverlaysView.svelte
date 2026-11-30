@@ -153,6 +153,7 @@
   });
 
   onDestroy(() => {
+    void saver.flush();
     window.removeEventListener('message', handleWindowMessage);
     if (healthTimer) {
       clearInterval(healthTimer);
@@ -228,6 +229,12 @@
     overlays.brb.showTitle = true;
     overlays.brb.title = title;
     overlays.brb.subtitle = subtitle;
+    saver.schedule();
+  }
+
+  function setBrbAccent(color: string): void {
+    overlays.brb.accentColor = color;
+    saver.schedule();
   }
 
   async function startBrbCountdown(): Promise<void> {
@@ -235,21 +242,25 @@
     overlays.brb.countdownMinutes = mins;
     overlays.brb.countdownEnabled = true;
     overlays.brb.countdownEndsAt = Date.now() + mins * 60_000;
+    saver.cancel();
     await save();
   }
 
   async function stopBrbCountdown(): Promise<void> {
     overlays.brb.countdownEndsAt = 0;
+    saver.cancel();
     await save();
   }
 
   function addBrbSocial(): void {
     if (overlays.brb.socials.length >= 6) return;
     overlays.brb.socials = [...overlays.brb.socials, { platform: 'kick', handle: '' }];
+    saver.schedule();
   }
 
   function removeBrbSocial(index: number): void {
     overlays.brb.socials = overlays.brb.socials.filter((_, i) => i !== index);
+    saver.schedule();
   }
 
   const activeWidget = $derived(
@@ -545,7 +556,7 @@
                     type="button"
                     class="accent-chip"
                     class:is-active={overlays.brb.accentColor.toUpperCase() === '#53FC18'}
-                    onclick={() => (overlays.brb.accentColor = '#53FC18')}
+                    onclick={() => setBrbAccent('#53FC18')}
                   >
                     <span class="swatch" style="background:#53FC18"></span>
                     <span>Verde Kick</span>
@@ -554,7 +565,7 @@
                     type="button"
                     class="accent-chip"
                     class:is-active={overlays.brb.accentColor.toUpperCase() === '#F7A678'}
-                    onclick={() => (overlays.brb.accentColor = '#F7A678')}
+                    onclick={() => setBrbAccent('#F7A678')}
                   >
                     <span class="swatch" style="background:#F7A678"></span>
                     <span>Atardecer</span>

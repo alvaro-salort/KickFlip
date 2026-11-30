@@ -1,5 +1,5 @@
 ﻿<script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import NavIcon from '../components/NavIcon.svelte';
   import { api } from '../lib/api';
   import { emoteImageUrl, parseKickEmotes } from '../lib/emotes';
@@ -18,6 +18,18 @@
   let chatDraft = $state('');
   let testing = $state(false);
   let testTimer: ReturnType<typeof setTimeout> | null = null;
+  let testMenuOpen = $state(false);
+  let testMenuEl = $state<HTMLDetailsElement | null>(null);
+
+  onMount(() => {
+    const closeOnOutside = (event: MouseEvent) => {
+      if (testMenuEl && !testMenuEl.contains(event.target as Node)) {
+        testMenuOpen = false;
+      }
+    };
+    document.addEventListener('click', closeOnOutside);
+    return () => document.removeEventListener('click', closeOnOutside);
+  });
 
   onDestroy(() => {
     if (testTimer) {
@@ -62,6 +74,7 @@
 
   async function quickTest(kind: EventKind): Promise<void> {
     if (testing) return;
+    testMenuOpen = false;
     testing = true;
     if (testTimer) clearTimeout(testTimer);
     testTimer = setTimeout(() => {
@@ -139,7 +152,7 @@
       {/if}
     </div>
 
-    <details class="test-menu">
+    <details class="test-menu" bind:this={testMenuEl} bind:open={testMenuOpen}>
       <summary class="btn btn-secondary">
         <NavIcon name="play" size={14} />
         Probar
@@ -212,7 +225,7 @@
               {/if}
             </div>
 
-            {#if ev.kind === 'chat' && !ev.test && (status.streamerSession.loggedIn || status.botSession.loggedIn)}
+            {#if ev.kind === 'chat' && !ev.test && (status.oauthConnected || status.streamerSession.loggedIn || status.botSession.loggedIn)}
               <div class="feed-actions">
                 <button type="button" class="btn btn-ghost" onclick={() => deleteMsg(ev.id)}>
                   {t('live.deleteMsg')}
@@ -231,7 +244,7 @@
       </ul>
     {/if}
 
-    {#if status.streamerSession.loggedIn || status.botSession.loggedIn}
+    {#if status.oauthConnected || status.streamerSession.loggedIn || status.botSession.loggedIn}
       <form class="chat-composer row-divider" onsubmit={sendChat}>
         <input
           class="input"

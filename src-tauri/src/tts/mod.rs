@@ -242,7 +242,7 @@ impl TtsQueue {
     }
 
     pub async fn enqueue_raw(&self, username: &str, text: &str, cfg: &TtsConfig) -> Option<TtsQueueItem> {
-        if *self.muted.lock().await {
+        if !cfg.enabled || *self.muted.lock().await {
             return None;
         }
         let clean = filter_tts_text(text, false, cfg.max_chars);
@@ -304,8 +304,8 @@ pub fn extract_trigger_text(event: &KickEvent, cfg: &TtsConfig) -> Option<String
                 return None;
             }
             let trimmed = event.message.trim();
-            let lower = trimmed.to_ascii_lowercase();
-            let prefix_lower = prefix.to_ascii_lowercase();
+            let lower = trimmed.to_lowercase();
+            let prefix_lower = prefix.to_lowercase();
             if lower == prefix_lower || !lower.starts_with(&prefix_lower) {
                 return None;
             }
@@ -492,5 +492,16 @@ mod tests {
             ..Default::default()
         };
         assert!(queue.enqueue_from_event(&emoji_msg, &cfg).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn raw_alerts_respect_global_tts_switch() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let queue = TtsQueue::new(dir.path().to_path_buf());
+        let cfg = TtsConfig {
+            enabled: false,
+            ..Default::default()
+        };
+        assert!(queue.enqueue_raw("streamer", "alerta", &cfg).await.is_none());
     }
 }

@@ -1,5 +1,5 @@
 ﻿<script lang="ts">
-  import { untrack } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import NavIcon from '../components/NavIcon.svelte';
   import HelpTip from '../components/HelpTip.svelte';
   import SaveBadge from '../components/SaveBadge.svelte';
@@ -45,6 +45,10 @@
 
   const saver = createAutosave(save);
   const onField = bindAutosave(saver);
+
+  onDestroy(() => {
+    void saver.flush();
+  });
 
   function scheduleUndoClear(): void {
     if (undoTimer) clearTimeout(undoTimer);
@@ -146,14 +150,29 @@
     saver.schedule();
   }
 
+  function setAliases(cmd: ChatCommand, raw: string): void {
+    cmd.aliases = raw
+      .split(',')
+      .map((alias) => alias.trim())
+      .filter(Boolean)
+      .map((alias) => (alias.startsWith('!') ? alias : `!${alias}`));
+    saver.schedule();
+  }
+
   async function save(): Promise<boolean> {
     const latest = $state.snapshot(config);
     const snap = $state.snapshot(chatbot);
+    const latestCounters = new Map(
+      latest.chatbot.commands.map((cmd) => [cmd.id, cmd.counter])
+    );
     snap.commands = snap.commands.map((cmd) => ({
       ...cmd,
       globalCooldownSecs: Math.max(0, Math.round(Number(cmd.globalCooldownSecs) || 0)),
       userCooldownSecs: Math.max(0, Math.round(Number(cmd.userCooldownSecs) || 0)),
-      counter: Math.max(0, Math.round(Number(cmd.counter) || 0))
+      counter: Math.max(
+        Math.round(Number(cmd.counter) || 0),
+        latestCounters.get(cmd.id) ?? 0
+      )
     }));
     snap.timers = snap.timers.map((tm) => ({
       ...tm,
@@ -319,6 +338,16 @@
                       <input class="input tabular" type="number" min="0" bind:value={cmd.counter} />
                     </label>
                   </div>
+                  <label class="field" style="margin-top: 10px;">
+                    <span class="muted">También responde a (separados por coma)</span>
+                    <input
+                      class="input mono"
+                      type="text"
+                      value={cmd.aliases.join(', ')}
+                      placeholder="!saludo, !hi"
+                      oninput={(e) => setAliases(cmd, e.currentTarget.value)}
+                    />
+                  </label>
                 </div>
               {/if}
             </div>

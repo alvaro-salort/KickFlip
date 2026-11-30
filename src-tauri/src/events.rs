@@ -145,6 +145,7 @@ pub struct KickStatusSnapshot {
     pub channel_slug: String,
     pub channel_id: u64,
     pub chatroom_id: u64,
+    pub broadcaster_user_id: u64,
     pub is_live: bool,
     pub viewers: u64,
     pub followers: u64,
@@ -154,6 +155,8 @@ pub struct KickStatusSnapshot {
     pub error_message: String,
     pub streamer_session: SessionStatus,
     pub bot_session: SessionStatus,
+    pub oauth_connected: bool,
+    pub oauth_username: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

@@ -88,13 +88,7 @@
   let disposed = false;
   const unsubs: Array<() => void> = [];
 
-  const activeYtVideoId = $derived(
-    music?.currentRequest && music.requestPlaying ? music.currentRequest.videoId : ''
-  );
-  const ytOrigin = $derived(
-    typeof window !== 'undefined' && window.location?.origin ? window.location.origin : ''
-  );
-
+  const activeYtVideoId = $derived(music?.currentRequest?.videoId ?? '');
   const searchResults = $derived(searchEntries(searchQuery));
   const ttsOn = $derived(Boolean(config?.tts.enabled) && !ttsStatus.muted);
   const alertsPaused = $derived(Boolean(config?.overlays.alertsPaused));
@@ -116,6 +110,7 @@
     );
     const vol = Math.max(0, Math.min(100, config?.music.volume ?? 65));
     postYtCommand('setVolume', [vol]);
+    postYtCommand(music?.requestPlaying ? 'playVideo' : 'pauseVideo');
   }
 
   function handleYtMessage(ev: MessageEvent): void {
@@ -151,6 +146,13 @@
     }
   });
 
+  $effect(() => {
+    const playing = music?.requestPlaying;
+    if (playing != null && ytIframeEl) {
+      postYtCommand(playing ? 'playVideo' : 'pauseVideo');
+    }
+  });
+
   const navItems: Array<{ id: TabId; label: string; icon: IconName; keywords: string }> = [
     { id: 'home', label: t('nav.home'), icon: 'home', keywords: 'inicio resumen panel home' },
     { id: 'live', label: t('nav.live'), icon: 'radio', keywords: 'en vivo chat eventos feed' },
@@ -183,6 +185,23 @@
     }
   }
 
+  function resetChannelSession(): void {
+    events = [];
+    labels = {
+      ...labels,
+      latestFollower: '',
+      latestSub: '',
+      latestKicks: '',
+      topKicksUser: '',
+      topKicksAmount: 0,
+      viewers: 0,
+      followers: 0,
+      subsSession: 0,
+      kicksSession: 0,
+      uptimeText: '0m'
+    };
+  }
+
   async function handleConnectToggle(): Promise<void> {
     if (!status) return;
     if (status.state === 'connected' || status.state === 'connecting' || status.state === 'reconnecting') {
@@ -197,6 +216,9 @@
     if (!slug) {
       notify('Escribí el nombre de tu canal de Kick.', 'error');
       return;
+    }
+    if (slug.toLowerCase() !== (status.channelSlug || '').toLowerCase()) {
+      resetChannelSession();
     }
     connecting = true;
     try {
@@ -797,6 +819,7 @@
         <SettingsView
           {config}
           {status}
+          {overlayBaseUrl}
           onSave={saveConfig}
           onUpdateStatus={(s) => (status = s)}
           onUpdateAvailable={(u) => (pendingUpdate = u)}
@@ -815,7 +838,7 @@
       bind:this={ytIframeEl}
       class="yt-bg-player"
       title="Reproductor Song Request"
-      src={`https://www.youtube.com/embed/${activeYtVideoId}?autoplay=1&enablejsapi=1&origin=${encodeURIComponent(ytOrigin)}`}
+      src={`https://www.youtube.com/embed/${activeYtVideoId}?autoplay=1&enablejsapi=1`}
       allow="autoplay; encrypted-media"
       onload={handleYtLoad}
     ></iframe>

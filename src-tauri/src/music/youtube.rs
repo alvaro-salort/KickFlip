@@ -1,5 +1,6 @@
 use crate::error::{AppError, AppResult};
 use regex::Regex;
+use reqwest::header::{HeaderMap, HeaderValue, COOKIE};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::OnceLock;
@@ -54,8 +55,14 @@ impl Default for YoutubeResolver {
 
 impl YoutubeResolver {
     pub fn new() -> Self {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            COOKIE,
+            HeaderValue::from_static("CONSENT=YES+cb.20210328-17-p0.en+FX+000"),
+        );
         let http = reqwest::Client::builder()
             .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36")
+            .default_headers(headers)
             .timeout(std::time::Duration::from_secs(10))
             .build()
             .unwrap_or_default();
@@ -78,47 +85,67 @@ impl YoutubeResolver {
         let oembed_url = format!(
             "https://www.youtube.com/oembed?url=https://www.youtube.com/watch?v={video_id}&format=json"
         );
-        let resp = self.http.get(&oembed_url).send().await?;
-        if !resp.status().is_success() {
-            return Err(AppError::Music(format!("youtube video not available ({})", resp.status())));
+        let oembed = self.http.get(&oembed_url).send().await;
+        let mut title = String::new();
+        let mut author = String::new();
+        if let Ok(resp) = oembed {
+            if resp.status().is_success() {
+                if let Ok(meta) = resp.json::<Value>().await {
+                    title = meta
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    author = meta
+                        .get("author_name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                }
+            }
         }
-        let meta: Value = resp.json().await?;
-        let title = meta
-            .get("title")
-            .and_then(Value::as_str)
-            .unwrap_or("Video de YouTube")
-            .to_string();
-        let author = meta
-            .get("author_name")
-            .and_then(Value::as_str)
-            .unwrap_or("YouTube")
-            .to_string();
-        let duration_secs = self.fetch_duration_seconds(video_id).await.unwrap_or(0);
+
+        let watch_html = self.fetch_watch_html(video_id).await;
+        if title.is_empty() {
+            if let Some(html) = &watch_html {
+                title = extract_watch_title(html).unwrap_or_default();
+                if author.is_empty() {
+                    author = extract_watch_author(html).unwrap_or_default();
+                }
+            }
+        }
+        if title.is_empty() {
+            return Err(AppError::Music(format!(
+                "youtube video not available ({video_id})"
+            )));
+        }
+        let duration_secs = watch_html
+            .as_deref()
+            .and_then(parse_watch_duration)
+            .unwrap_or(0);
 
         Ok(YoutubeTrackInfo {
             video_id: video_id.to_string(),
             title,
-            author,
+            author: if author.is_empty() {
+                String::from("YouTube")
+            } else {
+                author
+            },
             duration_secs,
             thumbnail_url: format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"),
         })
     }
 
-    async fn fetch_duration_seconds(&self, video_id: &str) -> Option<u64> {
-        static DUR_RE: OnceLock<Regex> = OnceLock::new();
-        let re = DUR_RE.get_or_init(|| Regex::new(r#""lengthSeconds":"(\d+)""#).expect("dur regex"));
-        let html = self
-            .http
+    async fn fetch_watch_html(&self, video_id: &str) -> Option<String> {
+        self.http
             .get(format!("https://www.youtube.com/watch?v={video_id}"))
-            .header(reqwest::header::COOKIE, "CONSENT=YES+cb.20210328-17-p0.en+FX+000")
             .send()
             .await
             .ok()?
             .text()
             .await
-            .ok()?;
-        let cap = re.captures(&html)?.get(1)?.as_str();
-        cap.parse::<u64>().ok()
+            .ok()
     }
 
     async fn search_first(&self, query: &str) -> AppResult<YoutubeTrackInfo> {
@@ -136,6 +163,50 @@ impl YoutubeResolver {
             .ok_or_else(|| AppError::Music(String::from("no youtube results found")))?;
         self.fetch_by_id(&video_id).await
     }
+}
+
+fn parse_watch_duration(html: &str) -> Option<u64> {
+    static DUR_RE: OnceLock<Regex> = OnceLock::new();
+    let re = DUR_RE.get_or_init(|| Regex::new(r#""lengthSeconds":"(\d+)""#).expect("dur regex"));
+    re.captures(html)?
+        .get(1)?
+        .as_str()
+        .parse::<u64>()
+        .ok()
+}
+
+fn extract_watch_title(html: &str) -> Option<String> {
+    static TITLE_RE: OnceLock<Regex> = OnceLock::new();
+    static TAG_RE: OnceLock<Regex> = OnceLock::new();
+    let re = TITLE_RE.get_or_init(|| {
+        Regex::new(r#"(?s)<meta[^>]+property="og:title"[^>]+content="([^"]+)""#)
+            .expect("title regex")
+    });
+    if let Some(raw) = re.captures(html).and_then(|caps| caps.get(1)).map(|m| m.as_str()) {
+        return Some(decode_html_entities(raw));
+    }
+    let tag_re = TAG_RE.get_or_init(|| {
+        Regex::new(r"(?s)<title>([^<]+)</title>").expect("title tag regex")
+    });
+    let raw = tag_re.captures(html)?.get(1)?.as_str();
+    Some(decode_html_entities(raw))
+}
+
+fn extract_watch_author(html: &str) -> Option<String> {
+    static AUTHOR_RE: OnceLock<Regex> = OnceLock::new();
+    let re = AUTHOR_RE.get_or_init(|| {
+        Regex::new(r#"(?s)"author":"([^"]+)""#).expect("author regex")
+    });
+    let raw = re.captures(html)?.get(1)?.as_str();
+    Some(decode_html_entities(raw))
+}
+
+fn decode_html_entities(raw: &str) -> String {
+    raw.replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
 }
 
 #[cfg(test)]
