@@ -31,7 +31,7 @@ export type ConnectionState =
 export type AlertAnimation = 'slideKick' | 'popSticker' | 'glitchFlip';
 export type TtsProvider = 'edgeNeural' | 'fishAudio' | 'webSpeech';
 export type TtsTriggerMode = 'commandOnly' | 'allChat' | 'kicksMin' | 'rewardMatch';
-export type TtsAudioOutput = 'overlayAndApp' | 'overlayOnly' | 'appOnly';
+export type TtsAudioOutput = 'auto' | 'overlayAndApp' | 'overlayOnly' | 'appOnly';
 export type ModActionKind = 'delete' | 'timeout' | 'ban';
 export type SessionKind = 'streamer' | 'bot';
 
@@ -132,11 +132,21 @@ export interface TtsConfig {
   readUsername: boolean;
   antiSpam: boolean;
   maxChars: number;
+  minChars: number;
+  repeatWindowSecs: number;
+  emoteMode: TtsEmoteMode;
   maxQueueSize: number;
   speed: number;
   pitch: number;
   volume: number;
   outputTarget: TtsAudioOutput;
+}
+
+export type TtsEmoteMode = 'skip' | 'cue' | 'read';
+
+export interface OverlayClients {
+  counts: Record<string, number>;
+  alertsDuplicates: boolean;
 }
 
 export interface ChatCommand {

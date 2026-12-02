@@ -90,10 +90,24 @@ pub enum TtsTriggerMode {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum TtsAudioOutput {
+    /// El overlay si hay uno conectado; si no, la app. Una sola copia.
     #[default]
+    Auto,
     OverlayAndApp,
     OverlayOnly,
     AppOnly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum TtsEmoteMode {
+    /// Los emotes se descartan del texto.
+    #[default]
+    Skip,
+    /// Los emotes se reemplazan por la palabra "emote".
+    Cue,
+    /// Se lee el nombre del emote.
+    Read,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -113,6 +127,9 @@ pub struct TtsConfig {
     pub read_username: bool,
     pub anti_spam: bool,
     pub max_chars: usize,
+    pub min_chars: usize,
+    pub repeat_window_secs: u64,
+    pub emote_mode: TtsEmoteMode,
     pub max_queue_size: usize,
     pub speed: f32,
     pub pitch: i32,
@@ -137,11 +154,14 @@ impl Default for TtsConfig {
             read_username: false,
             anti_spam: true,
             max_chars: 180,
+            min_chars: 0,
+            repeat_window_secs: 0,
+            emote_mode: TtsEmoteMode::Skip,
             max_queue_size: 8,
             speed: 1.0,
             pitch: 0,
             volume: 0.9,
-            output_target: TtsAudioOutput::OverlayOnly,
+            output_target: TtsAudioOutput::Auto,
         }
     }
 }
@@ -792,6 +812,8 @@ fn normalize_config(config: &mut AppConfig) {
     }
     config.channel_slug = sanitize_channel_slug(&config.channel_slug);
     config.tts.max_chars = config.tts.max_chars.clamp(20, 500);
+    config.tts.min_chars = config.tts.min_chars.clamp(0, 500);
+    config.tts.repeat_window_secs = config.tts.repeat_window_secs.clamp(0, 600);
     config.tts.max_queue_size = config.tts.max_queue_size.clamp(1, 50);
     config.tts.speed = config.tts.speed.clamp(0.5, 2.0);
     config.tts.pitch = config.tts.pitch.clamp(-50, 50);

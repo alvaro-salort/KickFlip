@@ -11,7 +11,7 @@
   import { overlayHealth, checkOverlayServer } from '../lib/overlayHealth.svelte';
   import { uiMode } from '../lib/uiMode.svelte';
   import { t } from '../lib/i18n';
-  import type { AppConfig, BrbOverlayConfig, OverlaysConfig } from '../lib/types';
+  import type { AppConfig, BrbOverlayConfig, OverlayClients, OverlaysConfig } from '../lib/types';
 
   type WidgetId = 'alerts' | 'chat' | 'goals' | 'labels' | 'nowplaying' | 'brb';
 
@@ -80,8 +80,19 @@
   let previewIframe = $state<HTMLIFrameElement | null>(null);
   let brbPreviewWidth = $state(560);
   let healthTimer: ReturnType<typeof setInterval> | null = null;
+  let clientsTimer: ReturnType<typeof setInterval> | null = null;
+  let overlayClients = $state<OverlayClients | null>(null);
   const previewState = $derived(overlayHealth.server);
   const brbPreviewScale = $derived(Math.max(0.1, brbPreviewWidth / 1920));
+  const alertsClients = $derived(overlayClients?.counts?.alerts ?? 0);
+
+  async function refreshClients(): Promise<void> {
+    try {
+      overlayClients = await api.overlayClients();
+    } catch {
+      overlayClients = null;
+    }
+  }
 
   const saver = createAutosave(save);
   const onField = bindAutosave(saver);
@@ -147,9 +158,13 @@
   onMount(() => {
     window.addEventListener('message', handleWindowMessage);
     void checkOverlayServer(overlayBaseUrl);
+    void refreshClients();
     healthTimer = setInterval(() => {
       void checkOverlayServer(overlayBaseUrl);
     }, 15000);
+    clientsTimer = setInterval(() => {
+      void refreshClients();
+    }, 3000);
   });
 
   onDestroy(() => {
@@ -158,6 +173,10 @@
     if (healthTimer) {
       clearInterval(healthTimer);
       healthTimer = null;
+    }
+    if (clientsTimer) {
+      clearInterval(clientsTimer);
+      clientsTimer = null;
     }
     if (brbPreviewTimer) {
       clearTimeout(brbPreviewTimer);
@@ -395,6 +414,17 @@
           <button type="button" class="link-btn" onclick={() => onNavigate('settings')}>Revisar puerto</button>
         {/if}
       </div>
+
+      {#if selectedId === 'alerts' && alertsClients > 1}
+        <div class="clients-warning">
+          <strong>Hay {alertsClients} fuentes de alertas conectadas.</strong>
+          Es la causa más común de TTS o sonidos duplicados: en OBS revisá que no tengas la
+          fuente «alertas» repetida (o en dos escenas) y activá «Apagar fuente cuando no esté
+          visible».
+        </div>
+      {:else if selectedId === 'alerts' && alertsClients === 1}
+        <div class="clients-ok">1 fuente de alertas conectada · el TTS suena una sola vez.</div>
+      {/if}
 
       <button
         type="button"
@@ -726,6 +756,29 @@
 
   .server-line.is-error {
     color: var(--accent-warn);
+  }
+
+  .clients-warning {
+    margin-top: 8px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid color-mix(in srgb, var(--accent-warn) 45%, transparent);
+    background: color-mix(in srgb, var(--accent-warn) 12%, transparent);
+    color: var(--text-secondary);
+    font-size: 0.78rem;
+    line-height: 1.45;
+  }
+
+  .clients-warning strong {
+    display: block;
+    color: var(--accent-warn);
+    margin-bottom: 2px;
+  }
+
+  .clients-ok {
+    margin-top: 8px;
+    font-size: 0.75rem;
+    color: var(--text-muted);
   }
 
   .server-dot {

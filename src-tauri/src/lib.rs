@@ -69,6 +69,15 @@ pub fn run() {
         .init();
 
     tauri::Builder::default()
+        // Una sola instancia: dos KickFlip abiertos = dos conexiones a Kick,
+        // dos servidores de overlay y eventos/TTS duplicados.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -110,6 +119,7 @@ pub fn run() {
             test_alert_rule,
             trigger_quick_test_event,
             upload_local_asset,
+            overlay_clients,
             list_tts_voices,
             validate_fish_key,
             test_tts_voice,
@@ -304,9 +314,9 @@ async fn process_single_event(
     }
     if event.kind == EventKind::Follow && !event.test {
         // Los eventos sin nombre pueden ser follows o unfollows. Solo dejamos
-        // pasar los que suben el contador; los repetidos ya los cubre el poll.
+        // pasar los que suben el contador; los del sondeo ya están confirmados.
         let current = kick.status().await.followers;
-        if event.amount > 0 && event.amount <= current {
+        if kick::follow_event_is_stale(&event, current) {
             return;
         }
     }
@@ -503,7 +513,13 @@ async fn process_single_event(
                         let kick_c = Arc::clone(kick);
                         let app_c = app.clone();
                         tokio::spawn(async move {
-                            let _ = kick_c.send_chat_message(&app_c, &text).await;
+                            if let Err(err) = kick_c.send_chat_message(&app_c, &text).await {
+                                tracing::warn!(error = %err, "bot reply failed");
+                                let _ = app_c.emit(
+                                    "kickflip:chatbot-error",
+                                    serde_json::json!({ "message": err.to_string() }),
+                                );
+                            }
                         });
                     }
                 }
@@ -512,12 +528,15 @@ async fn process_single_event(
                     let kick_c = Arc::clone(kick);
                     let app_c = app.clone();
                     tokio::spawn(async move {
-                        let _ = kick_c
-                            .send_chat_message(
-                                &app_c,
-                                &format!("@{username} tiene permiso para enlaces por {seconds}s."),
-                            )
-                            .await;
+                        let text =
+                            format!("@{username} tiene permiso para enlaces por {seconds}s.");
+                        if let Err(err) = kick_c.send_chat_message(&app_c, &text).await {
+                            tracing::warn!(error = %err, "bot reply failed");
+                            let _ = app_c.emit(
+                                "kickflip:chatbot-error",
+                                serde_json::json!({ "message": err.to_string() }),
+                            );
+                        }
                     });
                 }
             }
@@ -532,9 +551,17 @@ async fn emit_alert(
     cfg: &AppConfig,
     alert: TriggeredAlert,
 ) {
+    let mut tts_planned = false;
     if cfg.tts.enabled {
         if let Some(tts_text) = &alert.tts_text {
-            let _ = tts.enqueue_raw(&alert.username, tts_text, &cfg.tts).await;
+            // Si el TTS está muteado no va a hablar: la alerta debe sonar igual.
+            tts_planned = !tts.is_muted().await;
+            if tts_planned {
+                tts_planned = tts
+                    .enqueue_raw(&alert.username, tts_text, &cfg.tts)
+                    .await
+                    .is_some();
+            }
         }
     }
     let _ = app.emit("kickflip:alert", &alert);
@@ -543,6 +570,8 @@ async fn emit_alert(
         &serde_json::json!({
             "type": "alert",
             "alert": &alert,
+            // La alerta va a hablar: el overlay no debe sumar además su sonido.
+            "ttsPlanned": tts_planned,
         }),
     );
 }
@@ -688,6 +717,18 @@ fn spawn_tts_worker(app: AppHandle, rt: &AppRuntime) {
                 if !cfg.enabled || tts.is_muted().await {
                     break;
                 }
+                let overlay_ready = {
+                    let ov = overlay.lock().await;
+                    ov.has_tts_client().await
+                };
+                // Automático = una sola copia: suena en el overlay si hay uno
+                // conectado, y si no en la app. Nunca en los dos.
+                let (play_app, mut send_overlay) = match cfg.output_target {
+                    config::TtsAudioOutput::AppOnly => (true, false),
+                    config::TtsAudioOutput::OverlayOnly => (false, true),
+                    config::TtsAudioOutput::OverlayAndApp => (true, true),
+                    config::TtsAudioOutput::Auto => (!overlay_ready, overlay_ready),
+                };
                 let synth = tts.synthesize_item(&item, &cfg).await;
                 let payload = match synth {
                     Ok(bytes) => {
@@ -705,11 +746,10 @@ fn spawn_tts_worker(app: AppHandle, rt: &AppRuntime) {
                     }
                     Err(err) => {
                         tracing::warn!(error = %err, "tts synthesis failed");
-                        // Web Speech no existe en el browser source de OBS (CEF no trae motor de
-                        // voz): el overlay nunca recibe 'onend' y la cola se traba ~15s por ítem.
-                        // Si el destino es solo overlay, se descarta y se avisa en la UI.
                         let _ = app.emit("kickflip:tts-error", serde_json::json!({ "message": err }));
-                        if matches!(cfg.output_target, config::TtsAudioOutput::OverlayOnly) {
+                        // Si la única salida posible es el overlay, se descarta:
+                        // CEF no trae voces y el overlay se traba ~15s por ítem.
+                        if !play_app {
                             let _ = app.emit("kickflip:tts-status", &tts.status().await);
                             continue;
                         }
@@ -725,19 +765,23 @@ fn spawn_tts_worker(app: AppHandle, rt: &AppRuntime) {
                         }
                     }
                 };
-
-                if !matches!(cfg.output_target, config::TtsAudioOutput::OverlayOnly) {
+                // Web Speech solo existe en la app, nunca en el browser source de OBS.
+                if payload.use_web_speech {
+                    send_overlay = false;
+                }
+                if play_app {
                     let _ = app.emit("kickflip:tts-play", &payload);
                 }
                 let _ = app.emit("kickflip:tts-status", &tts.status().await);
-                if !matches!(cfg.output_target, config::TtsAudioOutput::AppOnly) {
-                    overlay.lock().await.broadcast_to(
-                        "alerts",
-                        &serde_json::json!({
+                if send_overlay {
+                    overlay
+                        .lock()
+                        .await
+                        .broadcast_tts(&serde_json::json!({
                             "type": "tts",
                             "tts": &payload,
-                        }),
-                    );
+                        }))
+                        .await;
                 }
             }
         }
@@ -1249,6 +1293,24 @@ async fn upload_local_asset(
     Ok(unique_name)
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OverlayClients {
+    counts: HashMap<String, usize>,
+    alerts_duplicates: bool,
+}
+
+/// Cuántos overlays hay conectados por widget. `alertsDuplicates` en true
+/// significa que el mismo overlay está abierto dos veces (audio duplicado).
+#[tauri::command]
+async fn overlay_clients(state: State<'_, Arc<AppRuntime>>) -> Result<OverlayClients, String> {
+    let overlay = state.overlay.lock().await;
+    Ok(OverlayClients {
+        counts: overlay.client_counts().await,
+        alerts_duplicates: overlay.alerts_duplicate().await,
+    })
+}
+
 #[tauri::command]
 async fn list_tts_voices(
     provider: config::TtsProvider,
@@ -1300,7 +1362,7 @@ async fn set_tts_muted(
             .overlay
             .lock()
             .await
-            .broadcast_to("alerts", &serde_json::json!({ "type": "ttsSkip" }));
+            .broadcast_tts_control(&serde_json::json!({ "type": "ttsSkip" }));
     }
     Ok(st)
 }
@@ -1312,8 +1374,7 @@ async fn clear_tts_queue(
 ) -> Result<TtsStatus, String> {
     let st = state.tts.clear_queue().await;
     let _ = app.emit("kickflip:tts-status", &st);
-    state.overlay.lock().await.broadcast_to(
-        "alerts",
+    state.overlay.lock().await.broadcast_tts_control(
         &serde_json::json!({
             "type": "ttsClear"
         }),
@@ -1327,8 +1388,7 @@ async fn skip_tts_current(
     state: State<'_, Arc<AppRuntime>>,
 ) -> Result<(), String> {
     let _ = app.emit("kickflip:tts-skip", true);
-    state.overlay.lock().await.broadcast_to(
-        "alerts",
+    state.overlay.lock().await.broadcast_tts_control(
         &serde_json::json!({
             "type": "ttsSkip"
         }),

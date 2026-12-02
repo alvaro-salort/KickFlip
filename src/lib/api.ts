@@ -6,6 +6,7 @@ import type {
   KickOAuthStatus,
   KickStatusSnapshot,
   MusicSnapshot,
+  OverlayClients,
   SessionKind,
   SessionStatus,
   TtsProvider,
@@ -39,6 +40,7 @@ export async function subscribe(
 
 export const api = {
   getBootState: () => call<AppBootPayload>('get_boot_state'),
+  overlayClients: () => call<OverlayClients>('overlay_clients'),
   saveConfig: (next: AppConfig) => call<AppConfig>('save_config', { next }),
   connectKick: (channelSlug: string) =>
     call<KickStatusSnapshot>('connect_kick', { channelSlug }),
@@ -152,6 +154,9 @@ function createMockBoot(): AppBootPayload {
       readUsername: false,
       antiSpam: true,
       maxChars: 180,
+      minChars: 0,
+      repeatWindowSecs: 0,
+      emoteMode: 'skip',
       maxQueueSize: 8,
       speed: 1.0,
       pitch: 0,

@@ -61,6 +61,7 @@
   }
 
   connectOverlaySocket('chat', (msg) => {
+    if (window.KickFlipTts?.handle(msg)) return;
     if (msg.type === 'hello' || msg.type === 'config') {
       applyConfig(msg.overlays);
       if (isPreview && msg.type === 'hello' && list.children.length === 0) {

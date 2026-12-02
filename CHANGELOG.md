@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.3.3] - 2026-12-02
+
+### Corregido
+
+- **TTS en un solo lugar**: nuevo modo **Automático** (por defecto). Suena en el overlay si hay uno conectado (chat primero, alertas después) y en la app si no hay ninguno, nunca en los dos. Se agregó un reproductor compartido (`tts-player.js`) que usan los overlays de chat y de alertas, así el TTS no muere cuando la escena de alertas está oculta.
+- **TTS perdido**: si no hay ningún overlay conectado, las líneas se guardan hasta 30 s y se entregan al primero que aparezca. El cliente que deja de responder (cambio de escena) se degrada y recupera el turno al volver.
+- **Audio duplicado**: la vista de Widgets muestra cuántas fuentes de alertas hay conectadas y avisa si son dos. El servidor elige un solo cliente para el TTS y otro para las alertas.
+- **Alertas**: cola con prioridad (raid/gift sub grandes saltan), descarte por menor prioridad, separación mínima entre alertas y dedupe por id. El sonido de la alerta se silencia cuando la alerta va a hablar, y vuelve a sonar si el TTS está muteado.
+- **Follows**: el filtro contra el contador descartaba **todos** los follows del sondeo (el contador se actualizaba antes de emitir el evento). Ahora los del sondeo pasan, y además se acepta `FollowEvent` con nombre.
+- **Comandos `!`**: si Kick rechaza la respuesta, la app muestra el motivo (`Chatbot: ...`) en vez de fallar en silencio; y si la página del canal no trae `user_id`, se resuelve con la cuenta autorizada.
+- **Instancia única**: una segunda instancia de KickFlip enfoca la existente en lugar de abrir otra conexión a Kick y otro servidor de overlays.
+- **Voz**: longitud mínima, ventana para no repetir mensajes y modo de emotes (omitir / decir «emote» / leer el nombre).
+
+
 ## [1.3.2] - 2026-11-30
 
 ### Corregido

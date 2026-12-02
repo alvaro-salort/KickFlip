@@ -537,6 +537,10 @@
           const msg = (payload as { message?: string })?.message;
           notify(msg ? `TTS: ${msg}` : 'TTS: no se pudo generar la voz', 'error');
         }),
+        subscribe('kickflip:chatbot-error', (payload) => {
+          const msg = (payload as { message?: string })?.message;
+          notify(msg ? `Chatbot: ${msg}` : 'Chatbot: no se pudo responder en el chat', 'error');
+        }),
         subscribe('kickflip:music', (payload) => {
           music = payload as MusicSnapshot;
         }),

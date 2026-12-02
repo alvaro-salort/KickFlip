@@ -854,14 +854,24 @@ impl KickClient {
         // cuenta autorizada es la que habla (streamer o bot, indistinto).
         if oauth::load_tokens(&self.paths).is_some() {
             let token = oauth::valid_access_token(&self.paths).await?;
-            if snap.broadcaster_user_id == 0 {
+            // La página v2 a veces no trae `user_id`. Si la cuenta autorizada es
+            // la del canal, su id es el broadcaster y podemos mandar igual.
+            let broadcaster_id = if snap.broadcaster_user_id != 0 {
+                snap.broadcaster_user_id
+            } else {
+                match official::authorized_user(&token).await {
+                    Ok((id, name)) if name.eq_ignore_ascii_case(snap.channel_slug.trim()) => id,
+                    _ => 0,
+                }
+            };
+            if broadcaster_id == 0 {
                 return Err(AppError::Kick(String::from(
                     "no se pudo resolver el user_id del streamer; reconectá el canal",
                 )));
             }
             // Se registra antes de enviar: el eco de Pusher puede llegar primero.
             self.record_sent_message(message).await;
-            return official::send_chat(&token, snap.broadcaster_user_id, message).await;
+            return official::send_chat(&token, broadcaster_id, message).await;
         }
 
         let kind = if snap.bot_session.logged_in {
@@ -1218,6 +1228,19 @@ fn polled_follow_event(slug: &str, followers: u64) -> KickEvent {
     }
 }
 
+/// Descarta follows viejos del feed en vivo comparándolos con el contador.
+/// Los que vienen del sondeo NO se comparan: el sondeo ya escribió el contador
+/// nuevo antes de emitir el evento, así que compararlos los tiraría siempre.
+pub fn follow_event_is_stale(event: &KickEvent, current_followers: u64) -> bool {
+    if event.kind != EventKind::Follow || event.test {
+        return false;
+    }
+    if event.id.starts_with("follow-poll:") {
+        return false;
+    }
+    event.amount > 0 && event.amount <= current_followers
+}
+
 fn parse_realtime_bridge_payload(value: &Value) -> AppResult<RealtimeConfig> {
     match value.get("provider").and_then(Value::as_str) {
         Some("centrifugo") => {
@@ -1448,6 +1471,32 @@ mod tests {
             .match_and_build(&rules, &event, 3877, "token")
             .expect("la alerta de follow debe dispararse");
         assert_eq!(alert.title, "¡Nuevo seguidor siguió!");
+    }
+
+    #[test]
+    fn the_counter_guard_does_not_discard_polled_follows() {
+        // El sondeo escribe el contador nuevo antes de emitir el evento: si se
+        // comparara contra el status, todo follow del sondeo se descartaría.
+        let polled = polled_follow_event("canal", 43);
+        assert!(!follow_event_is_stale(&polled, 43));
+        assert!(!follow_event_is_stale(&polled, 40));
+
+        // Un Follow del feed con contador viejo sí se descarta.
+        let feed = KickEvent {
+            id: String::from("follow-old"),
+            kind: EventKind::Follow,
+            amount: 41,
+            ..Default::default()
+        };
+        assert!(follow_event_is_stale(&feed, 43));
+        // Sin contador (FollowEvent con nombre) siempre pasa.
+        let named = KickEvent {
+            id: String::from("follow-named"),
+            kind: EventKind::Follow,
+            amount: 0,
+            ..Default::default()
+        };
+        assert!(!follow_event_is_stale(&named, 43));
     }
 
     #[test]

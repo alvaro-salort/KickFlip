@@ -3,7 +3,7 @@ pub mod edge_tts;
 pub mod fish_audio;
 
 use crate::alerts::reward_matches;
-use crate::config::{TtsAudioOutput, TtsConfig, TtsProvider, TtsTriggerMode};
+use crate::config::{TtsAudioOutput, TtsConfig, TtsEmoteMode, TtsProvider, TtsTriggerMode};
 use crate::events::{EventKind, KickEvent};
 use cache::TtsAudioCache;
 use chrono::{DateTime, Utc};
@@ -14,10 +14,12 @@ use serde::Serialize;
 use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, Notify};
 
 const MAX_SEEN_IDS: usize = 2000;
 const STALE_CHAT_SECS: i64 = 20;
+const MAX_RECENT_TEXTS: usize = 64;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -56,6 +58,7 @@ pub struct TtsQueue {
     items: Mutex<VecDeque<TtsQueueItem>>,
     seen: Mutex<VecDeque<String>>,
     seen_set: Mutex<HashSet<String>>,
+    recent_texts: Mutex<VecDeque<(String, Instant)>>,
     muted: Mutex<bool>,
     notify: Arc<Notify>,
 }
@@ -69,6 +72,7 @@ impl TtsQueue {
             items: Mutex::new(VecDeque::new()),
             seen: Mutex::new(VecDeque::new()),
             seen_set: Mutex::new(HashSet::new()),
+            recent_texts: Mutex::new(VecDeque::new()),
             muted: Mutex::new(false),
             notify: Arc::new(Notify::new()),
         }
@@ -161,8 +165,19 @@ impl TtsQueue {
             return None;
         }
 
-        let clean = filter_tts_text(&raw_text, cfg.anti_spam, cfg.max_chars);
+        let clean = filter_tts_text_with(&raw_text, cfg.anti_spam, cfg.max_chars, cfg.emote_mode);
         if clean.is_empty() {
+            return None;
+        }
+        if cfg.min_chars > 0 && clean.chars().count() < cfg.min_chars {
+            return None;
+        }
+        if event.kind == EventKind::Chat
+            && cfg.repeat_window_secs > 0
+            && self
+                .is_repeat_text(&clean, Duration::from_secs(cfg.repeat_window_secs))
+                .await
+        {
             return None;
         }
         let spoken = if cfg.read_username && !event.user.display_name.is_empty() {
@@ -284,6 +299,23 @@ impl TtsQueue {
         set.insert(id.to_string());
         true
     }
+
+    /// Ventana de mensajes repetidos: cinco personas escribiendo "jajaja" se
+    /// leen una sola vez.
+    async fn is_repeat_text(&self, text: &str, window: Duration) -> bool {
+        let key = text.to_lowercase();
+        let now = Instant::now();
+        let mut recent = self.recent_texts.lock().await;
+        recent.retain(|(_, at)| now.duration_since(*at) < window);
+        if recent.iter().any(|(seen, _)| *seen == key) {
+            return true;
+        }
+        while recent.len() >= MAX_RECENT_TEXTS {
+            recent.pop_front();
+        }
+        recent.push_back((key, now));
+        false
+    }
 }
 
 pub fn extract_trigger_text(event: &KickEvent, cfg: &TtsConfig) -> Option<String> {
@@ -336,29 +368,62 @@ pub fn extract_trigger_text(event: &KickEvent, cfg: &TtsConfig) -> Option<String
 }
 
 pub fn filter_tts_text(raw: &str, anti_spam: bool, max_chars: usize) -> String {
-    let mut text = strip_emotes_and_urls(raw);
+    filter_tts_text_with(raw, anti_spam, max_chars, TtsEmoteMode::Skip)
+}
+
+/// Igual que `filter_tts_text` pero respetando qué hacer con los emotes:
+/// omitirlos, decir "emote" (cue) o leer su nombre.
+pub fn filter_tts_text_with(
+    raw: &str,
+    anti_spam: bool,
+    max_chars: usize,
+    emote_mode: TtsEmoteMode,
+) -> String {
+    let (mut text, had_emote) = strip_emotes_and_urls(raw, emote_mode);
     if anti_spam {
         let trimmed = text.trim();
         if trimmed.starts_with('!') || trimmed.starts_with('/') || trimmed.starts_with('.') {
             return String::new();
         }
         text = collapse_repeated_chars(&text);
-        if !text.chars().any(char::is_alphanumeric) {
+        if !text.chars().any(char::is_alphanumeric) && !had_emote {
             return String::new();
         }
     }
+    let mut text = text.trim().to_string();
+    if emote_mode == TtsEmoteMode::Cue && had_emote {
+        text = if text.is_empty() {
+            String::from("emote")
+        } else {
+            format!("{text} emote")
+        };
+    }
     let limit = max_chars.clamp(20, 500);
-    text.trim().chars().take(limit).collect()
+    text.chars().take(limit).collect()
 }
 
-fn strip_emotes_and_urls(raw: &str) -> String {
+fn strip_emotes_and_urls(raw: &str, mode: TtsEmoteMode) -> (String, bool) {
     static EMOTE_RE: OnceLock<Regex> = OnceLock::new();
     static URL_RE: OnceLock<Regex> = OnceLock::new();
-    let emote_re = EMOTE_RE.get_or_init(|| Regex::new(r"\[emote:\d+:[^\]]+\]").expect("emote regex"));
+    // El segundo grupo es el nombre del emote, para poder leerlo en modo Read.
+    let emote_re = EMOTE_RE.get_or_init(|| {
+        Regex::new(r"\[emote:\d+:([^\]]+)\]").expect("emote regex")
+    });
     let url_re = URL_RE.get_or_init(|| Regex::new(r"https?://\S+").expect("url regex"));
-    let no_emotes = emote_re.replace_all(raw, "");
+
+    let mut had_emote = emote_re.is_match(raw);
+    let no_emotes = match mode {
+        TtsEmoteMode::Skip | TtsEmoteMode::Cue => emote_re.replace_all(raw, " "),
+        TtsEmoteMode::Read => emote_re.replace_all(raw, |caps: &regex::Captures<'_>| {
+            had_emote = true;
+            caps.get(1).map(|m| m.as_str().to_string()).unwrap_or_default()
+        }),
+    };
     let no_urls = url_re.replace_all(&no_emotes, "");
-    no_urls.split_whitespace().collect::<Vec<_>>().join(" ")
+    (
+        no_urls.split_whitespace().collect::<Vec<_>>().join(" "),
+        had_emote,
+    )
 }
 
 fn collapse_repeated_chars(raw: &str) -> String {
@@ -428,6 +493,29 @@ mod tests {
         assert_eq!(cleaned, "holaa mirá");
         assert_eq!(filter_tts_text("!skip", true, 120), "");
         assert_eq!(filter_tts_text("!!!!", true, 120), "");
+    }
+
+    #[test]
+    fn emote_modes_skip_cue_and_read() {
+        let msg = "hola [emote:12:Pog] qué tal";
+        assert_eq!(
+            filter_tts_text_with(msg, true, 120, TtsEmoteMode::Skip),
+            "hola qué tal"
+        );
+        assert_eq!(
+            filter_tts_text_with(msg, true, 120, TtsEmoteMode::Cue),
+            "hola qué tal emote"
+        );
+        assert_eq!(
+            filter_tts_text_with(msg, true, 120, TtsEmoteMode::Read),
+            "hola Pog qué tal"
+        );
+        // Un mensaje hecho solo de emotes: en Cue se dice "emote", en Skip no se lee.
+        assert_eq!(
+            filter_tts_text_with("[emote:1:Pog]", true, 120, TtsEmoteMode::Cue),
+            "emote"
+        );
+        assert_eq!(filter_tts_text_with("[emote:1:Pog]", true, 120, TtsEmoteMode::Skip), "");
     }
 
     #[tokio::test]

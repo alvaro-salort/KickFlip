@@ -14,6 +14,7 @@
     ChatRole,
     TtsAudioOutput,
     TtsConfig,
+    TtsEmoteMode,
     TtsProvider,
     TtsStatus,
     TtsTriggerMode,
@@ -346,10 +347,14 @@
                   <label class="field">
                     <span class="muted">Dónde suena</span>
                     <select class="select" bind:value={tts.outputTarget as TtsAudioOutput}>
+                      <option value="auto">Automático (recomendado)</option>
                       <option value="overlayOnly">Solo en el overlay de OBS</option>
                       <option value="appOnly">Solo en la app</option>
                       <option value="overlayAndApp">En los dos (puede sonar doble)</option>
                     </select>
+                    <span class="field-hint">
+                      Automático suena una sola vez: en el overlay si hay uno abierto; si no, en la app.
+                    </span>
                   </label>
                 </div>
 
@@ -374,6 +379,37 @@
                     <input class="input tabular" type="number" min="1" max="50" bind:value={tts.maxQueueSize} />
                   </label>
                 </div>
+
+                <div class="two-cols">
+                  <label class="field">
+                    <span class="muted">Longitud mínima (0 = todas)</span>
+                    <input class="input tabular" type="number" min="0" max="500" bind:value={tts.minChars} />
+                  </label>
+                  <label class="field">
+                    <span class="muted">No repetir durante (segundos)</span>
+                    <input
+                      class="input tabular"
+                      type="number"
+                      min="0"
+                      max="600"
+                      bind:value={tts.repeatWindowSecs}
+                    />
+                  </label>
+                </div>
+
+                <label class="field">
+                  <span class="muted">Emotes en la lectura</span>
+                  <select class="select" bind:value={tts.emoteMode as TtsEmoteMode}>
+                    <option value="skip">Omitirlos</option>
+                    <option value="cue">Decir «emote»</option>
+                    <option value="read">Leer su nombre</option>
+                  </select>
+                </label>
+
+                <p class="muted tts-headphones-hint">
+                  Si no usás auriculares, bajá el volumen de la fuente del overlay en el mezclador
+                  de OBS: el micrófono capta el TTS de los parlantes y se escucha doble.
+                </p>
               </div>
             {/if}
           </div>
@@ -554,6 +590,20 @@
     font-size: 0.6875rem;
     color: var(--text-muted);
     margin-top: -4px;
+  }
+
+  .field-hint {
+    display: block;
+    font-size: 0.6875rem;
+    color: var(--text-muted);
+    margin-top: 2px;
+    line-height: 1.4;
+  }
+
+  .tts-headphones-hint {
+    font-size: 0.72rem;
+    line-height: 1.45;
+    margin: 0;
   }
 
   .provider-line {

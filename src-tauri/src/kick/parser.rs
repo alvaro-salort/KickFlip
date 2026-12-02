@@ -26,7 +26,7 @@ pub fn parse_kick_event(event_name: &str, data: &Value) -> Option<KickEvent> {
         "chatmessageevent" => parse_chat_message(data),
         "subscriptionevent" | "channelsubscriptionevent" => parse_subscription(data),
         "giftedsubscriptionsevent" => parse_gifted_subs(data),
-        "followersupdated" => parse_followers_updated(data),
+        "followersupdated" | "followevent" => parse_followers_updated(data),
         "streamhostevent" => parse_stream_host(data),
         "rewardredeemedevent" => parse_reward_redeemed(data),
         "kicksgifted" | "kicks.gifted" | "kicksgiftedevent" => parse_kicks_gifted(data),
@@ -414,6 +414,23 @@ mod tests {
         assert_eq!(ev.user.username, "skater99");
         assert_eq!(ev.message, "hola [emote:123:Pog]");
         assert!(ev.user.has_at_least(ChatRole::Moderator));
+    }
+
+    #[test]
+    fn follow_event_and_followers_updated_both_parse() {
+        // Kick emite los dos nombres según el canal/región: FollowEvent trae el
+        // nombre del seguidor; FollowersUpdated solo el contador.
+        let named = serde_json::json!({
+            "follower": { "username": "nuevo", "user_id": 42 }
+        });
+        let ev = parse_kick_event("App\\Events\\FollowEvent", &named).expect("follow");
+        assert_eq!(ev.kind, EventKind::Follow);
+        assert_eq!(ev.user.username, "nuevo");
+
+        let counted = serde_json::json!({ "followed": true, "followersCount": 4321 });
+        let ev = parse_kick_event("App\\Events\\FollowersUpdated", &counted).expect("counted");
+        assert_eq!(ev.kind, EventKind::Follow);
+        assert_eq!(ev.amount, 4321);
     }
 
     #[test]

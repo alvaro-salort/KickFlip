@@ -5,18 +5,16 @@
   const canvas = document.getElementById('kf-spray-canvas');
   const ctx = canvas ? canvas.getContext('2d') : null;
   const alertQueue = [];
-  const ttsQueue = [];
   const MAX_ALERT_QUEUE = 50;
-  const MAX_TTS_QUEUE = 8;
-  const TTS_MAX_AGE_MS = 20000;
+  // Separación mínima entre alertas: sin esto dos eventos seguidos se pisan.
+  const ALERT_MIN_GAP_MS = 450;
+  const seenAlertIds = new Set();
+  const seenAlertOrder = [];
 
   let showingAlert = false;
-  let playingTts = false;
-  let activeTtsAudio = null;
+  let lastAlertAt = 0;
+  let gapTimer = null;
   let activeAlertAudio = null;
-  let activeTtsToken = 0;
-  let activeTtsCleaners = null;
-  let ttsWatchdogTimer = null;
   let paused = false;
 
   let sharedAudioCtx = null;
@@ -357,6 +355,8 @@
 
   function playAlertSound(alert) {
     if (isPreview) return;
+    // La alerta va a hablar (TTS): no sumamos además el sonido propio.
+    if (alert.muteSound) return;
     stopActiveAlertAudio();
     if (alert.soundUrl) {
       const vol = Number.isFinite(alert.volume) ? Math.max(0, Math.min(1, alert.volume)) : 0.85;
@@ -384,8 +384,61 @@
     }
   }
 
+  function alertPriority(alert) {
+    const kind = alert.eventKind;
+    const amount = Number(alert.amount) || 0;
+    if ((kind === 'raid' && amount >= 25) || (kind === 'giftSub' && amount >= 5)) return 3;
+    if (kind === 'sub' || kind === 'giftSub' || kind === 'raid' || kind === 'kicks' || kind === 'cheer') {
+      return 2;
+    }
+    if (kind === 'follow' || kind === 'reward') return 0;
+    return 1;
+  }
+
+  function remember(id, set, order) {
+    set.add(id);
+    order.push(id);
+    while (order.length > 300) set.delete(order.shift());
+  }
+
+  function enqueueAlert(alert) {
+    if (!alert) return;
+    // Mismo alerta entregado dos veces (reconexión, dos fuentes): una sola vez.
+    if (alert.id) {
+      if (seenAlertIds.has(alert.id)) return;
+      remember(alert.id, seenAlertIds, seenAlertOrder);
+    }
+    if (alertQueue.length >= MAX_ALERT_QUEUE) {
+      // Se descarta la de menor prioridad, no la más vieja.
+      let worst = 0;
+      for (let i = 1; i < alertQueue.length; i += 1) {
+        if (alertPriority(alertQueue[i]) < alertPriority(alertQueue[worst])) worst = i;
+      }
+      const dropped = alertQueue.splice(worst, 1)[0];
+      console.warn('[KickFlip Alerts] cola llena, descartada alerta de menor prioridad:', dropped?.eventKind);
+    }
+    const priority = alertPriority(alert);
+    let index = alertQueue.length;
+    for (let i = 0; i < alertQueue.length; i += 1) {
+      if (alertPriority(alertQueue[i]) < priority) {
+        index = i;
+        break;
+      }
+    }
+    alertQueue.splice(index, 0, alert);
+  }
+
   function nextAlert() {
     if (showingAlert || paused || alertQueue.length === 0) return;
+    const wait = ALERT_MIN_GAP_MS - (Date.now() - lastAlertAt);
+    if (wait > 0) {
+      if (gapTimer) clearTimeout(gapTimer);
+      gapTimer = setTimeout(() => {
+        gapTimer = null;
+        nextAlert();
+      }, wait);
+      return;
+    }
     showingAlert = true;
     resetSprayCanvas();
     cleanupStageMedia();
@@ -444,6 +497,7 @@
         cleanupStageMedia();
         stage.innerHTML = '';
         showingAlert = false;
+        lastAlertAt = Date.now();
         if (isPreview) {
           renderIdleHint();
           try {
@@ -457,95 +511,8 @@
     }, duration);
   }
 
-  function teardownCurrentTts() {
-    if (ttsWatchdogTimer !== null) {
-      clearTimeout(ttsWatchdogTimer);
-      ttsWatchdogTimer = null;
-    }
-    if (activeTtsCleaners) {
-      activeTtsCleaners();
-      activeTtsCleaners = null;
-    }
-    if (activeTtsAudio) {
-      releaseMediaElement(activeTtsAudio);
-      activeTtsAudio = null;
-    }
-    if ('speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-    }
-  }
-
-  function nextTts() {
-    if (playingTts) return;
-    const now = Date.now();
-    while (ttsQueue.length > 0 && now - (ttsQueue[0]._queuedAt ?? now) > TTS_MAX_AGE_MS) {
-      ttsQueue.shift();
-    }
-    if (ttsQueue.length === 0) return;
-    playingTts = true;
-    const item = ttsQueue.shift();
-    const tokenId = ++activeTtsToken;
-    let settled = false;
-
-    const finish = () => {
-      if (settled || tokenId !== activeTtsToken) return;
-      settled = true;
-      teardownCurrentTts();
-      playingTts = false;
-      nextTts();
-    };
-
-    const watchdogMs = Math.max(15000, (String(item.text || '').length || 20) * 180);
-    ttsWatchdogTimer = setTimeout(() => {
-      console.warn('[KickFlip TTS] overlay playback watchdog timeout');
-      finish();
-    }, watchdogMs);
-
-    if (!item.useWebSpeech && item.audioUrl) {
-      const audio = new Audio(item.audioUrl);
-      const vol = Number.isFinite(item.volume) ? Math.max(0, Math.min(1, item.volume)) : 0.9;
-      audio.volume = vol;
-      activeTtsAudio = audio;
-      const onEnd = () => finish();
-      const onErr = () => finish();
-      audio.addEventListener('ended', onEnd, { once: true });
-      audio.addEventListener('error', onErr, { once: true });
-      activeTtsCleaners = () => {
-        audio.removeEventListener('ended', onEnd);
-        audio.removeEventListener('error', onErr);
-      };
-      audio.play().catch((err) => {
-        console.warn('[KickFlip TTS] overlay audio play failed:', err);
-        finish();
-      });
-      return;
-    }
-
-    if ('speechSynthesis' in window) {
-      const utter = new SpeechSynthesisUtterance(item.text);
-      utter.lang = 'es-ES';
-      utter.rate = Math.max(0.5, Math.min(2, item.speed || 1));
-      utter.volume = Number.isFinite(item.volume) ? Math.max(0, Math.min(1, item.volume)) : 0.9;
-      utter.onend = finish;
-      utter.onerror = finish;
-      activeTtsCleaners = () => {
-        utter.onend = null;
-        utter.onerror = null;
-      };
-      window.speechSynthesis.speak(utter);
-    } else {
-      finish();
-    }
-  }
-
-  function skipTts() {
-    activeTtsToken += 1;
-    teardownCurrentTts();
-    playingTts = false;
-    nextTts();
-  }
-
   connectOverlaySocket('alerts', (msg) => {
+    if (window.KickFlipTts?.handle(msg)) return;
     if (msg.type === 'hello' || msg.type === 'config') {
       paused = Boolean(msg.alertsPaused ?? msg.overlays?.alertsPaused);
       if (paused) stopActiveAlertAudio();
@@ -554,32 +521,16 @@
       return;
     }
     if (msg.type === 'alert' && msg.alert) {
-      if (alertQueue.length >= MAX_ALERT_QUEUE) alertQueue.shift();
-      alertQueue.push(msg.alert);
+      if (msg.ttsPlanned) msg.alert.muteSound = true;
+      enqueueAlert(msg.alert);
       nextAlert();
       return;
-    }
-    if (msg.type === 'tts' && msg.tts) {
-      if (isPreview) return;
-      if (ttsQueue.length >= MAX_TTS_QUEUE) ttsQueue.shift();
-      ttsQueue.push({ ...msg.tts, _queuedAt: Date.now() });
-      nextTts();
-      return;
-    }
-    if (msg.type === 'ttsClear') {
-      ttsQueue.length = 0;
-      skipTts();
-      return;
-    }
-    if (msg.type === 'ttsSkip') {
-      skipTts();
     }
   });
 
   window.addEventListener('pagehide', () => {
     resetSprayCanvas();
     cleanupStageMedia();
-    teardownCurrentTts();
   });
 
   renderIdleHint();
