@@ -122,7 +122,6 @@ pub fn run() {
             test_alert_rule,
             trigger_quick_test_event,
             upload_local_asset,
-            overlay_clients,
             list_activity,
             list_tts_voices,
             validate_fish_key,
@@ -624,7 +623,7 @@ async fn emit_alert(
     if cfg.tts.enabled {
         if let Some(tts_text) = &alert.tts_text {
             // Si el TTS está muteado no va a hablar: la alerta debe sonar igual.
-            tts_planned = !tts.is_muted().await;
+            tts_planned = !tts.is_muted();
             if tts_planned {
                 tts_planned = tts
                     .enqueue_raw(&alert.username, tts_text, &cfg.tts)
@@ -632,7 +631,7 @@ async fn emit_alert(
                     .is_some();
             }
             if !tts_planned {
-                let reason = if tts.is_muted().await {
+                let reason = if tts.is_muted() {
                     "El TTS está muteado."
                 } else {
                     "El texto quedó vacío después del filtro."
@@ -657,6 +656,7 @@ async fn emit_alert(
         )
         .await;
     }
+    let _ = app.emit("kickflip:tts-status", &tts.status().await);
     let _ = app.emit("kickflip:alert", &alert);
     overlay.lock().await.broadcast_to(
         "alerts",
@@ -800,43 +800,20 @@ fn spawn_tts_worker(app: AppHandle, rt: &AppRuntime) {
         loop {
             tts.wait_for_item().await;
             loop {
-                if tts.is_muted().await {
+                if tts.is_muted() {
                     break;
                 }
                 let Some(item) = tts.pop_next_fresh().await else {
                     break;
                 };
                 let cfg = config_store.snapshot_arc().await.tts.clone();
-                if !cfg.enabled || tts.is_muted().await {
+                if !cfg.enabled || tts.is_muted() {
                     break;
                 }
-                let overlay_ready = {
-                    let ov = overlay.lock().await;
-                    ov.has_tts_client().await
-                };
-                // Automático = una sola copia: suena en el overlay si hay uno
-                // conectado, y si no en la app. Nunca en los dos.
-                let (play_app, mut send_overlay) = match cfg.output_target {
-                    config::TtsAudioOutput::AppOnly => (true, false),
-                    config::TtsAudioOutput::OverlayOnly => (false, true),
-                    config::TtsAudioOutput::OverlayAndApp => (true, true),
-                    config::TtsAudioOutput::Auto => (!overlay_ready, overlay_ready),
-                };
-                let synth = tts.synthesize_item(&item, &cfg).await;
-                let payload = match synth {
-                    Ok(bytes) => {
-                        let audio_url = overlay.lock().await.store_tts_audio(item.id.clone(), bytes).await;
-                        TtsPlayPayload {
-                            id: item.id.clone(),
-                            text: item.text.clone(),
-                            username: item.username.clone(),
-                            audio_url,
-                            use_web_speech: false,
-                            volume: cfg.volume,
-                            speed: cfg.speed,
-                            target: cfg.output_target,
-                        }
-                    }
+                // La voz se sintetiza siempre a MP3 y la reproduce la app de
+                // escritorio: un único reproductor, sin depender de OBS.
+                let bytes = match tts.synthesize_item(&item, &cfg).await {
+                    Ok(bytes) => bytes,
                     Err(err) => {
                         tracing::warn!(error = %err, "tts synthesis failed");
                         let _ = app.emit("kickflip:tts-error", serde_json::json!({ "message": &err }));
@@ -848,42 +825,25 @@ fn spawn_tts_worker(app: AppHandle, rt: &AppRuntime) {
                             "error",
                         )
                         .await;
-                        // Si la única salida posible es el overlay, se descarta:
-                        // CEF no trae voces y el overlay se traba ~15s por ítem.
-                        if !play_app {
-                            let _ = app.emit("kickflip:tts-status", &tts.status().await);
-                            continue;
-                        }
-                        TtsPlayPayload {
-                            id: item.id.clone(),
-                            text: item.text.clone(),
-                            username: item.username.clone(),
-                            audio_url: String::new(),
-                            use_web_speech: true,
-                            volume: cfg.volume,
-                            speed: cfg.speed,
-                            target: cfg.output_target,
-                        }
+                        let _ = app.emit("kickflip:tts-status", &tts.status().await);
+                        continue;
                     }
                 };
-                // Web Speech solo existe en la app, nunca en el browser source de OBS.
-                if payload.use_web_speech {
-                    send_overlay = false;
-                }
-                if play_app {
-                    let _ = app.emit("kickflip:tts-play", &payload);
-                }
+                let audio_url = overlay
+                    .lock()
+                    .await
+                    .store_tts_audio(item.id.clone(), bytes)
+                    .await;
+                let payload = TtsPlayPayload {
+                    id: item.id.clone(),
+                    text: item.text.clone(),
+                    username: item.username.clone(),
+                    audio_url,
+                    volume: cfg.volume,
+                    speed: cfg.speed,
+                };
+                let _ = app.emit("kickflip:tts-play", &payload);
                 let _ = app.emit("kickflip:tts-status", &tts.status().await);
-                if send_overlay {
-                    overlay
-                        .lock()
-                        .await
-                        .broadcast_tts(&serde_json::json!({
-                            "type": "tts",
-                            "tts": &payload,
-                        }))
-                        .await;
-                }
             }
         }
     });
@@ -1394,24 +1354,6 @@ async fn upload_local_asset(
     Ok(unique_name)
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct OverlayClients {
-    counts: HashMap<String, usize>,
-    alerts_duplicates: bool,
-}
-
-/// Cuántos overlays hay conectados por widget. `alertsDuplicates` en true
-/// significa que el mismo overlay está abierto dos veces (audio duplicado).
-#[tauri::command]
-async fn overlay_clients(state: State<'_, Arc<AppRuntime>>) -> Result<OverlayClients, String> {
-    let overlay = state.overlay.lock().await;
-    Ok(OverlayClients {
-        counts: overlay.client_counts().await,
-        alerts_duplicates: overlay.alerts_duplicate().await,
-    })
-}
-
 #[tauri::command]
 async fn list_activity(
     limit: Option<usize>,
@@ -1448,6 +1390,16 @@ async fn test_tts_voice(
     state: State<'_, Arc<AppRuntime>>,
 ) -> Result<(), String> {
     let cfg = state.config_store.snapshot().await;
+    if !cfg.tts.enabled {
+        return Err(String::from(
+            "La voz TTS está apagada. Activá «Leer en voz alta» para probarla.",
+        ));
+    }
+    if state.tts.is_muted() {
+        return Err(String::from(
+            "La voz TTS está muteada. Desmuteala desde la barra superior para probarla.",
+        ));
+    }
     let sample = if text.trim().is_empty() {
         "¡Hola! Así suena esta voz en KickFlip"
     } else {
@@ -1467,11 +1419,6 @@ async fn set_tts_muted(
     let _ = app.emit("kickflip:tts-status", &st);
     if muted {
         let _ = app.emit("kickflip:tts-skip", true);
-        state
-            .overlay
-            .lock()
-            .await
-            .broadcast_tts_control(&serde_json::json!({ "type": "ttsSkip" }));
     }
     Ok(st)
 }
@@ -1483,25 +1430,12 @@ async fn clear_tts_queue(
 ) -> Result<TtsStatus, String> {
     let st = state.tts.clear_queue().await;
     let _ = app.emit("kickflip:tts-status", &st);
-    state.overlay.lock().await.broadcast_tts_control(
-        &serde_json::json!({
-            "type": "ttsClear"
-        }),
-    );
     Ok(st)
 }
 
 #[tauri::command]
-async fn skip_tts_current(
-    app: AppHandle,
-    state: State<'_, Arc<AppRuntime>>,
-) -> Result<(), String> {
+async fn skip_tts_current(app: AppHandle) -> Result<(), String> {
     let _ = app.emit("kickflip:tts-skip", true);
-    state.overlay.lock().await.broadcast_tts_control(
-        &serde_json::json!({
-            "type": "ttsSkip"
-        }),
-    );
     Ok(())
 }
 

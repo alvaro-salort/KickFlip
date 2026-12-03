@@ -3,6 +3,7 @@
   import NavIcon, { type IconName } from './components/NavIcon.svelte';
   import GuideDrawer from './components/GuideDrawer.svelte';
   import { api, subscribe } from './lib/api';
+  import { clearLocalTts, playLocalTts, setLocalTtsMuted } from './lib/ttsPlayer';
   import { guide } from './lib/guide.svelte';
   import { t } from './lib/i18n';
   import { searchEntries, type SearchEntry } from './lib/searchIndex';
@@ -76,11 +77,6 @@
   let pendingUpdate = $state<UpdateAvailableEvent | null>(null);
   let installingUpdate = $state(false);
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
-  let activeAudio: HTMLAudioElement | null = null;
-  let activeAudioCleanup: (() => void) | null = null;
-  let localTtsQueue: TtsPlayPayload[] = [];
-  let localTtsPlaying = false;
-  let localTtsWatchdog: ReturnType<typeof setTimeout> | null = null;
   let ytIframeEl = $state<HTMLIFrameElement | null>(null);
   let lastYtEndedKey = '';
   let disposed = false;
@@ -332,116 +328,6 @@
     }
   }
 
-  function emitLocalTtsDone(): void {
-    window.dispatchEvent(new CustomEvent('kickflip:local-tts-done'));
-  }
-
-  function releaseLocalAudio(): void {
-    if (localTtsWatchdog) {
-      clearTimeout(localTtsWatchdog);
-      localTtsWatchdog = null;
-    }
-    if (activeAudioCleanup) {
-      activeAudioCleanup();
-      activeAudioCleanup = null;
-    }
-    if (activeAudio) {
-      try {
-        activeAudio.pause();
-        activeAudio.removeAttribute('src');
-        activeAudio.load();
-      } catch {
-        // Elemento ya liberado
-      }
-      activeAudio = null;
-    }
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-    }
-  }
-
-  function clearLocalTts(): void {
-    localTtsQueue = [];
-    localTtsPlaying = false;
-    releaseLocalAudio();
-    emitLocalTtsDone();
-  }
-
-  function finishLocalTtsStep(): void {
-    releaseLocalAudio();
-    localTtsPlaying = false;
-    if (localTtsQueue.length > 0 && !ttsStatus.muted) {
-      pumpLocalTts();
-    } else {
-      emitLocalTtsDone();
-    }
-  }
-
-  function pumpLocalTts(): void {
-    if (localTtsPlaying || ttsStatus.muted) return;
-    const payload = localTtsQueue.shift();
-    if (!payload) {
-      emitLocalTtsDone();
-      return;
-    }
-    localTtsPlaying = true;
-    localTtsWatchdog = setTimeout(finishLocalTtsStep, 20000);
-
-    if (!payload.useWebSpeech && payload.audioUrl) {
-      const audio = new Audio(payload.audioUrl);
-      audio.volume = Math.max(0, Math.min(1, payload.volume));
-      let settled = false;
-      const done = (): void => {
-        if (settled) return;
-        settled = true;
-        finishLocalTtsStep();
-      };
-      audio.addEventListener('ended', done);
-      audio.addEventListener('error', done);
-      activeAudio = audio;
-      activeAudioCleanup = () => {
-        settled = true;
-        audio.removeEventListener('ended', done);
-        audio.removeEventListener('error', done);
-      };
-      audio.play().catch(done);
-      return;
-    }
-
-    if ('speechSynthesis' in window) {
-      const utter = new SpeechSynthesisUtterance(payload.text);
-      utter.lang = 'es-ES';
-      utter.rate = payload.speed || 1;
-      utter.volume = Math.max(0, Math.min(1, payload.volume));
-      let settled = false;
-      const done = (): void => {
-        if (settled) return;
-        settled = true;
-        utter.onend = null;
-        utter.onerror = null;
-        finishLocalTtsStep();
-      };
-      utter.onend = done;
-      utter.onerror = done;
-      window.speechSynthesis.speak(utter);
-      return;
-    }
-
-    finishLocalTtsStep();
-  }
-
-  function playLocalTts(payload: TtsPlayPayload): void {
-    if (payload.target === 'overlayOnly' || ttsStatus.muted) {
-      if (!localTtsPlaying) emitLocalTtsDone();
-      return;
-    }
-    if (localTtsQueue.length >= 25) {
-      localTtsQueue = localTtsQueue.slice(-24);
-    }
-    localTtsQueue.push(payload);
-    pumpLocalTts();
-  }
-
   function statusLabel(state?: KickStatusSnapshot['state']): string {
     switch (state) {
       case 'connected':
@@ -470,6 +356,7 @@
       channelInput = initial.config.channelSlug;
       events = initial.recentEvents;
       ttsStatus = initial.ttsStatus;
+      setLocalTtsMuted(initial.ttsStatus.muted);
       music = initial.music;
       modLogs = initial.modLogs;
       labels = initial.labels;
@@ -504,9 +391,7 @@
         subscribe('kickflip:tts-status', (payload) => {
           const next = payload as TtsStatus;
           ttsStatus = next;
-          if (next.muted) {
-            clearLocalTts();
-          }
+          setLocalTtsMuted(next.muted);
         }),
         subscribe('kickflip:tts-play', (payload) => {
           playLocalTts(payload as TtsPlayPayload);

@@ -76,9 +76,7 @@
             };
             document.body.appendChild(s);
           });
-        load('/assets/common.js')
-          .then(() => load('/assets/tts-player.js'))
-          .then(() => load('/assets/alerts.js'));
+        load('/assets/common.js').then(() => load('/assets/alerts.js'));
       })();
     </script>
   </body>

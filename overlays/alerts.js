@@ -512,7 +512,6 @@
   }
 
   connectOverlaySocket('alerts', (msg) => {
-    if (window.KickFlipTts?.handle(msg)) return;
     if (msg.type === 'hello' || msg.type === 'config') {
       paused = Boolean(msg.alertsPaused ?? msg.overlays?.alertsPaused);
       if (paused) stopActiveAlertAudio();

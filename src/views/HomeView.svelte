@@ -8,8 +8,7 @@
     AppConfig,
     KickStatusSnapshot,
     LabelSnapshot,
-    MusicSnapshot,
-    OverlayClients
+    MusicSnapshot
   } from '../lib/types';
 
   export type NavTarget =
@@ -37,19 +36,13 @@
   let testing = $state(false);
   let testTimer: ReturnType<typeof setTimeout> | null = null;
   let activity = $state<ActivityEntry[]>([]);
-  let overlayClients = $state<OverlayClients | null>(null);
   let serverOk = $state<boolean | null>(null);
   let showAllActivity = $state(false);
   let unsubscribeActivity: (() => void) | null = null;
 
   async function refreshDiagnostics(): Promise<void> {
     try {
-      const [entries, clients] = await Promise.all([
-        api.listActivity(30),
-        api.overlayClients()
-      ]);
-      activity = entries;
-      overlayClients = clients;
+      activity = await api.listActivity(30);
     } catch {
       // El panel es informativo: si falla, no rompe la home.
     }
@@ -92,11 +85,7 @@
   const alertsReady = $derived(!config.overlays.alertsPaused && activeAlertsCount > 0);
   const musicReady = $derived(config.music.smtcEnabled || config.music.requestsEnabled);
   const visibleActivity = $derived(showAllActivity ? activity : activity.slice(0, 6));
-  const alertsClients = $derived(overlayClients?.counts.alerts ?? 0);
-  const chatClients = $derived(overlayClients?.counts.chat ?? 0);
-  const hasOverlayIssue = $derived(
-    serverOk === false || alertsClients > 1 || (overlayClients?.alertsDuplicates ?? false)
-  );
+  const hasOverlayIssue = $derived(serverOk === false);
 
   function relativeTime(at: number): string {
     const seconds = Math.max(0, Math.round((Date.now() - at) / 1000));
@@ -479,19 +468,6 @@
               {serverOk === true ? 'Activo' : serverOk === false ? 'Sin respuesta' : 'Comprobando…'}
             </span>
           </div>
-          <div class="diag-line">
-            <span class="muted">Overlays conectados</span>
-            <span class="diag-counts tabular">
-              {chatClients} chat · {alertsClients} alertas
-            </span>
-          </div>
-
-          {#if alertsClients > 1 || overlayClients?.alertsDuplicates}
-            <p class="diag-warn">
-              Hay más de una fuente de alertas conectada. En OBS dejá una sola y activá
-              «Apagar fuente cuando no esté visible» para evitar audio duplicado.
-            </p>
-          {/if}
           {#if serverOk === false}
             <p class="diag-warn">
               El servidor local no responde. Revisá el puerto en Ajustes o si otro programa lo ocupa.
@@ -852,10 +828,6 @@
     justify-content: space-between;
     gap: 10px;
     font-size: var(--text-sm);
-  }
-
-  .diag-counts {
-    color: var(--text-secondary);
   }
 
   .diag-warn {

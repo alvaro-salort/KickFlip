@@ -12,7 +12,6 @@
   import type {
     AppConfig,
     ChatRole,
-    TtsAudioOutput,
     TtsConfig,
     TtsEmoteMode,
     TtsProvider,
@@ -44,11 +43,7 @@
   const onField = bindAutosave(saver);
 
   const activeVoiceId = $derived(
-    tts.provider === 'webSpeech'
-      ? 'system-default'
-      : tts.provider === 'fishAudio'
-        ? tts.fishVoiceId
-        : tts.edgeVoiceId
+    tts.provider === 'fishAudio' ? tts.fishVoiceId : tts.edgeVoiceId
   );
 
   // El botón Voz activa / Voz apagada vive en el topbar y cambia config.tts.
@@ -63,11 +58,7 @@
   });
 
   const providerLabel = $derived(
-    tts.provider === 'fishAudio'
-      ? 'Fish Audio'
-      : tts.provider === 'edgeNeural'
-        ? 'Edge Neural'
-        : 'Voz del sistema'
+    tts.provider === 'fishAudio' ? 'Fish Audio' : 'Edge Neural'
   );
 
   function finishVoiceTest(): void {
@@ -232,9 +223,8 @@
             />
           </span>
           <select class="select" bind:value={tts.provider as TtsProvider} onchange={loadVoices}>
-            <option value="edgeNeural">{t('tts.providerEdge')}</option>
             <option value="fishAudio">{t('tts.providerFish')}</option>
-            <option value="webSpeech">{t('tts.providerWebSpeech')}</option>
+            <option value="edgeNeural">{t('tts.providerEdge')}</option>
           </select>
           <span class="field-hint">
             Edge es la opción más estable y no pide cuenta. Fish Audio permite clonar voces con tu clave.
@@ -359,18 +349,12 @@
                     </select>
                   </label>
 
-                  <label class="field">
+                  <div class="field">
                     <span class="muted">Dónde suena</span>
-                    <select class="select" bind:value={tts.outputTarget as TtsAudioOutput}>
-                      <option value="auto">Automático (recomendado)</option>
-                      <option value="overlayOnly">Solo en el overlay de OBS</option>
-                      <option value="appOnly">Solo en la app</option>
-                      <option value="overlayAndApp">En los dos (puede sonar doble)</option>
-                    </select>
                     <span class="field-hint">
-                      Automático suena una sola vez: en el overlay si hay uno abierto; si no, en la app.
+                      Siempre en esta PC, una sola vez. En OBS capturá el audio de escritorio o el de la app.
                     </span>
-                  </label>
+                  </div>
                 </div>
 
                 <div class="two-cols">

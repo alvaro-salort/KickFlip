@@ -29,9 +29,8 @@ export type ConnectionState =
   | 'error';
 
 export type AlertAnimation = 'slideKick' | 'popSticker' | 'glitchFlip';
-export type TtsProvider = 'edgeNeural' | 'fishAudio' | 'webSpeech';
+export type TtsProvider = 'edgeNeural' | 'fishAudio';
 export type TtsTriggerMode = 'commandOnly' | 'allChat' | 'kicksMin' | 'rewardMatch';
-export type TtsAudioOutput = 'auto' | 'overlayAndApp' | 'overlayOnly' | 'appOnly';
 export type ModActionKind = 'delete' | 'timeout' | 'ban';
 export type SessionKind = 'streamer' | 'bot';
 
@@ -139,15 +138,9 @@ export interface TtsConfig {
   speed: number;
   pitch: number;
   volume: number;
-  outputTarget: TtsAudioOutput;
 }
 
 export type TtsEmoteMode = 'skip' | 'cue' | 'read';
-
-export interface OverlayClients {
-  counts: Record<string, number>;
-  alertsDuplicates: boolean;
-}
 
 export interface ActivityEntry {
   id: number;
@@ -308,10 +301,8 @@ export interface TtsPlayPayload {
   text: string;
   username: string;
   audioUrl: string;
-  useWebSpeech: boolean;
   volume: number;
   speed: number;
-  target: TtsAudioOutput;
 }
 
 export interface QueuedTrack {

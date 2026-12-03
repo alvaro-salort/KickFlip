@@ -3,7 +3,7 @@ pub mod edge_tts;
 pub mod fish_audio;
 
 use crate::alerts::reward_matches;
-use crate::config::{TtsAudioOutput, TtsConfig, TtsEmoteMode, TtsProvider, TtsTriggerMode};
+use crate::config::{TtsConfig, TtsEmoteMode, TtsProvider, TtsTriggerMode};
 use crate::events::{EventKind, KickEvent};
 use cache::TtsAudioCache;
 use chrono::{DateTime, Utc};
@@ -13,6 +13,7 @@ use regex::Regex;
 use serde::Serialize;
 use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::{Mutex, Notify};
@@ -38,10 +39,8 @@ pub struct TtsPlayPayload {
     pub text: String,
     pub username: String,
     pub audio_url: String,
-    pub use_web_speech: bool,
     pub volume: f32,
     pub speed: f32,
-    pub target: TtsAudioOutput,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -59,7 +58,7 @@ pub struct TtsQueue {
     seen: Mutex<VecDeque<String>>,
     seen_set: Mutex<HashSet<String>>,
     recent_texts: Mutex<VecDeque<(String, Instant)>>,
-    muted: Mutex<bool>,
+    muted: AtomicBool,
     notify: Arc<Notify>,
 }
 
@@ -73,13 +72,13 @@ impl TtsQueue {
             seen: Mutex::new(VecDeque::new()),
             seen_set: Mutex::new(HashSet::new()),
             recent_texts: Mutex::new(VecDeque::new()),
-            muted: Mutex::new(false),
+            muted: AtomicBool::new(false),
             notify: Arc::new(Notify::new()),
         }
     }
 
-    pub async fn is_muted(&self) -> bool {
-        *self.muted.lock().await
+    pub fn is_muted(&self) -> bool {
+        self.muted.load(Ordering::Acquire)
     }
 
     pub async fn wait_for_item(&self) {
@@ -128,26 +127,17 @@ impl TtsQueue {
                 };
                 self.fish.search_voices(api_key, query, effective_lang).await
             }
-            TtsProvider::WebSpeech => vec![VoiceInfo {
-                id: String::from("system-default"),
-                provider: String::from("webSpeech"),
-                name: String::from("Voz predeterminada de Windows"),
-                category: String::from("system"),
-                languages: vec![String::from("es")],
-                description: String::from("Usa las voces locales del sistema operativo."),
-                sample_url: String::new(),
-            }],
         }
     }
 
     pub async fn status(&self) -> TtsStatus {
-        let muted = *self.muted.lock().await;
+        let muted = self.is_muted();
         let queue = self.items.lock().await.iter().cloned().collect();
         TtsStatus { muted, queue }
     }
 
     pub async fn set_muted(&self, muted: bool) -> TtsStatus {
-        *self.muted.lock().await = muted;
+        self.muted.store(muted, Ordering::Release);
         self.status().await
     }
 
@@ -157,7 +147,7 @@ impl TtsQueue {
     }
 
     pub async fn enqueue_from_event(&self, event: &KickEvent, cfg: &TtsConfig) -> Option<TtsQueueItem> {
-        if !cfg.enabled || *self.muted.lock().await {
+        if !cfg.enabled || self.is_muted() {
             return None;
         }
         let raw_text = extract_trigger_text(event, cfg)?;
@@ -223,7 +213,6 @@ impl TtsQueue {
         let (provider_name, voice, model) = match cfg.provider {
             TtsProvider::EdgeNeural => ("edge", cfg.edge_voice_id.as_str(), ""),
             TtsProvider::FishAudio => ("fish", cfg.fish_voice_id.as_str(), cfg.fish_model.as_str()),
-            TtsProvider::WebSpeech => return Err(String::from("use_web_speech")),
         };
 
         let key = TtsAudioCache::build_key(
@@ -249,7 +238,6 @@ impl TtsQueue {
                 .synthesize(&cfg.fish_api_key, voice, model, cfg.speed, &item.text)
                 .await
                 .map_err(|e| e.to_string())?,
-            TtsProvider::WebSpeech => unreachable!(),
         };
 
         self.cache.put(&key, &bytes).await;
@@ -257,7 +245,7 @@ impl TtsQueue {
     }
 
     pub async fn enqueue_raw(&self, username: &str, text: &str, cfg: &TtsConfig) -> Option<TtsQueueItem> {
-        if !cfg.enabled || *self.muted.lock().await {
+        if !cfg.enabled || self.is_muted() {
             return None;
         }
         let clean = filter_tts_text(text, false, cfg.max_chars);
@@ -335,14 +323,11 @@ pub fn extract_trigger_text(event: &KickEvent, cfg: &TtsConfig) -> Option<String
             if prefix.is_empty() {
                 return None;
             }
+            // Se separa por whitespace en vez de cortar por longitud de bytes:
+            // to_lowercase() puede cambiar el tamaño del prefijo y provocar panic.
             let trimmed = event.message.trim();
-            let lower = trimmed.to_lowercase();
-            let prefix_lower = prefix.to_lowercase();
-            if lower == prefix_lower || !lower.starts_with(&prefix_lower) {
-                return None;
-            }
-            let rest = &trimmed[prefix.len()..];
-            if rest.chars().next().is_some_and(|c| c.is_whitespace()) {
+            let (first, rest) = trimmed.split_once(char::is_whitespace)?;
+            if first.to_lowercase() == prefix.to_lowercase() {
                 Some(rest.trim().to_string())
             } else {
                 None
@@ -481,6 +466,31 @@ mod tests {
             extract_trigger_text(&test_event, &all_chat).as_deref(),
             Some("¡Buen kickflip en vivo!")
         );
+    }
+
+    #[test]
+    fn command_prefix_with_multibyte_utf8_does_not_panic() {
+        // "¡" ocupa 2 bytes; el corte por longitud de bytes podía caer a mitad de carácter.
+        let cfg = TtsConfig {
+            trigger_mode: TtsTriggerMode::CommandOnly,
+            command_prefix: String::from("¡hola"),
+            ..Default::default()
+        };
+        let event = KickEvent {
+            kind: EventKind::Chat,
+            message: String::from("¡HOLA amigos"),
+            ..Default::default()
+        };
+        assert_eq!(
+            extract_trigger_text(&event, &cfg).as_deref(),
+            Some("amigos")
+        );
+        let no_separator = KickEvent {
+            kind: EventKind::Chat,
+            message: String::from("¡HOLAamigos"),
+            ..Default::default()
+        };
+        assert!(extract_trigger_text(&no_separator, &cfg).is_none());
     }
 
     #[test]

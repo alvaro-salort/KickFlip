@@ -13,7 +13,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
@@ -26,116 +25,6 @@ const MAX_PORT_TRIES: u16 = 20;
 // se desalojan antes de que el overlay los pida y el TTS se pierde en silencio.
 const MAX_TTS_AUDIO_ITEMS: usize = 64;
 const WS_CHANNEL_CAP: usize = 256;
-// Si no hay ningún overlay de alertas conectado, el TTS se guarda acá y se
-// entrega al primero que se conecte. Sin esto, cada línea se pierde.
-const MAX_PENDING_TTS: usize = 8;
-const PENDING_TTS_MAX_AGE: Duration = Duration::from_secs(30);
-
-static NEXT_CLIENT_ID: AtomicU64 = AtomicU64::new(1);
-
-/// Clientes vivos por widget. Sirve para saber si hay dos overlays de alertas
-/// conectados (la causa clásica de audio duplicado) y para elegir uno solo que
-/// reproduzca el TTS.
-#[derive(Default)]
-pub struct ClientRegistry {
-    order: VecDeque<(u64, String)>,
-    /// Cliente que reproduce el TTS: se prefiere el overlay de chat (suele
-    /// estar siempre visible) y, si no hay, el de alertas.
-    primary_tts: Option<u64>,
-}
-
-impl ClientRegistry {
-    fn register(&mut self, id: u64, widget: &str) {
-        self.order.push_back((id, widget.to_string()));
-        self.promote(id, widget);
-    }
-
-    /// Elige quién reproduce el TTS. Se puede volver a llamar cuando un cliente
-    /// que había quedado relegado vuelve a responder.
-    fn promote(&mut self, id: u64, widget: &str) {
-        let current = self.primary_tts.and_then(|primary| self.widget_of(primary));
-        let should_take = match (widget, current) {
-            // Ya hay un chat reproduciendo: no se lo sacamos a menos que se caiga.
-            ("chat", Some("chat")) => false,
-            // El chat manda sobre alertas.
-            ("chat", _) => true,
-            // Alertas solo si no hay nadie reproduciendo.
-            ("alerts", None) => true,
-            _ => false,
-        };
-        if should_take {
-            self.primary_tts = Some(id);
-        }
-    }
-
-    fn widget_of(&self, id: u64) -> Option<&str> {
-        self.order
-            .iter()
-            .find(|(client, _)| *client == id)
-            .map(|(_, widget)| widget.as_str())
-    }
-
-    fn unregister(&mut self, id: u64) {
-        self.order.retain(|(client, _)| *client != id);
-        if self.primary_tts == Some(id) {
-            self.pick_primary();
-        }
-    }
-
-    fn pick_primary(&mut self) {
-        self.primary_tts = self
-            .order
-            .iter()
-            .find(|(_, widget)| widget == "chat")
-            .map(|(client, _)| *client)
-            .or_else(|| {
-                self.order
-                    .iter()
-                    .find(|(_, widget)| widget == "alerts")
-                    .map(|(client, _)| *client)
-            });
-    }
-
-    fn count(&self, widget: &str) -> usize {
-        self.order
-            .iter()
-            .filter(|(_, w)| w == widget)
-            .count()
-    }
-
-    fn is_primary_tts(&self, id: u64) -> bool {
-        self.primary_tts == Some(id)
-    }
-
-    fn has_primary(&self) -> bool {
-        self.primary_tts.is_some()
-    }
-
-    /// Un primario que dejó de responder no debe seguir recibiendo el TTS.
-    fn demote(&mut self, id: u64) {
-        if self.primary_tts == Some(id) {
-            self.primary_tts = self
-                .order
-                .iter()
-                .find(|(client, widget)| *client != id && widget == "chat")
-                .map(|(client, _)| *client)
-                .or_else(|| {
-                    self.order
-                        .iter()
-                        .find(|(client, widget)| *client != id && widget == "alerts")
-                        .map(|(client, _)| *client)
-                });
-        }
-    }
-
-    fn counts(&self) -> HashMap<String, usize> {
-        let mut out = HashMap::new();
-        for (_, widget) in &self.order {
-            *out.entry(widget.clone()).or_insert(0) += 1;
-        }
-        out
-    }
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -169,8 +58,6 @@ pub type CoverImage = (String, Vec<u8>);
 pub struct BroadcastMsg {
     pub widget: Option<&'static str>,
     pub text: String,
-    /// Solo se entrega al cliente de alertas elegido como primario.
-    pub only_primary: bool,
 }
 
 #[derive(Clone)]
@@ -185,8 +72,6 @@ pub struct OverlayState {
     pub now_playing: Arc<RwLock<NowPlayingState>>,
     pub cover_bytes: Arc<RwLock<Option<CoverImage>>>,
     pub tts_audio: Arc<RwLock<TtsAudioStore>>,
-    pub clients: Arc<RwLock<ClientRegistry>>,
-    pub pending_tts: Arc<RwLock<VecDeque<(Instant, String)>>>,
 }
 
 #[derive(Default)]
@@ -225,7 +110,6 @@ pub struct OverlayServer {
 struct TokenQuery {
     token: Option<String>,
     widget: Option<String>,
-    preview: Option<String>,
 }
 
 impl OverlayServer {
@@ -247,8 +131,6 @@ impl OverlayServer {
             now_playing: Arc::new(RwLock::new(NowPlayingState::default())),
             cover_bytes: Arc::new(RwLock::new(None)),
             tts_audio: Arc::new(RwLock::new(TtsAudioStore::default())),
-            clients: Arc::new(RwLock::new(ClientRegistry::default())),
-            pending_tts: Arc::new(RwLock::new(VecDeque::new())),
         };
 
         let mut bound = None;
@@ -297,7 +179,6 @@ impl OverlayServer {
             let _ = self.state.tx.send(BroadcastMsg {
                 widget: None,
                 text,
-                only_primary: false,
             });
         }
     }
@@ -307,55 +188,8 @@ impl OverlayServer {
             let _ = self.state.tx.send(BroadcastMsg {
                 widget: Some(widget),
                 text,
-                only_primary: false,
             });
         }
-    }
-
-    /// El TTS va a un solo cliente (chat si está abierto, si no alertas). Con
-    /// dos fuentes iguales en OBS, antes sonaba dos veces.
-    pub async fn broadcast_tts<T: Serialize>(&self, payload: &T) {
-        let Ok(text) = serde_json::to_string(payload) else {
-            return;
-        };
-        if !self.state.clients.read().await.has_primary() {
-            let mut pending = self.state.pending_tts.write().await;
-            let now = Instant::now();
-            pending.retain(|(at, _)| now.duration_since(*at) < PENDING_TTS_MAX_AGE);
-            while pending.len() >= MAX_PENDING_TTS {
-                pending.pop_front();
-            }
-            pending.push_back((now, text));
-            return;
-        }
-        let _ = self.state.tx.send(BroadcastMsg {
-            widget: None,
-            text,
-            only_primary: true,
-        });
-    }
-
-    /// Saltar / limpiar la cola de TTS en el cliente que reproduce.
-    pub fn broadcast_tts_control<T: Serialize>(&self, payload: &T) {
-        if let Ok(text) = serde_json::to_string(payload) {
-            let _ = self.state.tx.send(BroadcastMsg {
-                widget: None,
-                text,
-                only_primary: true,
-            });
-        }
-    }
-
-    pub async fn has_tts_client(&self) -> bool {
-        self.state.clients.read().await.has_primary()
-    }
-
-    pub async fn client_counts(&self) -> HashMap<String, usize> {
-        self.state.clients.read().await.counts()
-    }
-
-    pub async fn alerts_duplicate(&self) -> bool {
-        self.state.clients.read().await.count("alerts") > 1
     }
 
     pub async fn sync_config(&self, overlays: OverlaysConfig) {
@@ -486,20 +320,11 @@ async fn ws_handler(
         return code.into_response();
     }
     let widget = query.widget;
-    // Un preview (iframe de la app o ventana externa) nunca cuenta como overlay
-    // vivo: si no, el TTS elegiría al preview, que no reproduce nada.
-    let live = query.preview.as_deref() != Some("1");
-    ws.on_upgrade(move |socket| handle_ws_client(socket, state, widget, live))
+    ws.on_upgrade(move |socket| handle_ws_client(socket, state, widget))
 }
 
-async fn handle_ws_client(
-    socket: WebSocket,
-    state: OverlayState,
-    widget: Option<String>,
-    live: bool,
-) {
+async fn handle_ws_client(socket: WebSocket, state: OverlayState, widget: Option<String>) {
     let (mut sender, mut receiver) = socket.split();
-    let conn_id = NEXT_CLIENT_ID.fetch_add(1, Ordering::Relaxed);
     let hello = {
         let overlays = state.overlays_cfg.read().await.clone();
         let labels = state.labels.read().await.clone();
@@ -519,27 +344,6 @@ async fn handle_ws_client(
         }
     }
 
-    if let Some(kind) = widget.as_deref() {
-        if live {
-            state.clients.write().await.register(conn_id, kind);
-            // El cliente que queda a cargo del TTS recibe lo que se acumuló
-            // mientras no había ningún overlay conectado.
-            if state.clients.read().await.is_primary_tts(conn_id) {
-                let pending: Vec<String> = {
-                    let mut guard = state.pending_tts.write().await;
-                    let now = Instant::now();
-                    guard.retain(|(at, _)| now.duration_since(*at) < PENDING_TTS_MAX_AGE);
-                    guard.drain(..).map(|(_, text)| text).collect()
-                };
-                for text in pending {
-                    if sender.send(Message::Text(text.into())).await.is_err() {
-                        break;
-                    }
-                }
-            }
-        }
-    }
-
     let mut rx = state.tx.subscribe();
     let mut ping_interval = tokio::time::interval(std::time::Duration::from_secs(25));
     let mut last_client_seen = Instant::now();
@@ -547,11 +351,6 @@ async fn handle_ws_client(
     loop {
         tokio::select! {
             _ = ping_interval.tick() => {
-                // Si el primario dejó de responder (escena oculta), el TTS pasa
-                // al siguiente cliente de alertas antes de matar la conexión.
-                if last_client_seen.elapsed() > Duration::from_secs(50) {
-                    state.clients.write().await.demote(conn_id);
-                }
                 // OBS suspende el browser source de las escenas ocultas: sin señal del cliente
                 // en 75s la conexión está zombi. Al cerrarla, common.js reconecta y resincroniza.
                 if last_client_seen.elapsed() > Duration::from_secs(75) {
@@ -568,11 +367,6 @@ async fn handle_ws_client(
                             if widget.as_deref() != Some(target_widget) {
                                 continue;
                             }
-                        }
-                        if msg.only_primary
-                            && (!live || !state.clients.read().await.is_primary_tts(conn_id))
-                        {
-                            continue;
                         }
                         if sender.send(Message::Text(msg.text.into())).await.is_err() {
                             break;
@@ -614,13 +408,6 @@ async fn handle_ws_client(
                     // Pong automático de tungstenite: es la única señal de vida real del cliente.
                     Some(Ok(Message::Pong(_))) => {
                         last_client_seen = Instant::now();
-                        // Si había quedado relegado por falta de respuesta durante
-                        // un cambio de escena, recupera su turno al volver.
-                        if live {
-                            if let Some(kind) = widget.as_deref() {
-                                state.clients.write().await.promote(conn_id, kind);
-                            }
-                        }
                     }
                     Some(Err(_)) => break,
                     _ => {}
@@ -629,8 +416,6 @@ async fn handle_ws_client(
         }
     }
 
-    // Al caerse el primario, el siguiente cliente de alertas toma el TTS.
-    state.clients.write().await.unregister(conn_id);
 }
 
 async fn serve_alerts_html(
@@ -925,8 +710,6 @@ mod tests {
             now_playing: Arc::new(RwLock::new(NowPlayingState::default())),
             cover_bytes: Arc::new(RwLock::new(None)),
             tts_audio: Arc::new(RwLock::new(TtsAudioStore::default())),
-            clients: Arc::new(RwLock::new(ClientRegistry::default())),
-            pending_tts: Arc::new(RwLock::new(VecDeque::new())),
         }
     }
 
@@ -1017,27 +800,4 @@ mod tests {
         assert_eq!(parse_byte_range("bytes=12-15", 10), None);
     }
 
-    #[test]
-    fn tts_primary_prefers_chat_and_promotes_on_disconnect() {
-        let mut reg = ClientRegistry::default();
-        reg.register(1, "alerts");
-        assert!(reg.is_primary_tts(1));
-
-        // El chat manda sobre alertas.
-        reg.register(2, "chat");
-        assert!(reg.is_primary_tts(2));
-        assert!(!reg.is_primary_tts(1));
-
-        // Un segundo chat no le saca el turno al primero.
-        reg.register(3, "chat");
-        assert!(reg.is_primary_tts(2));
-
-        // Si se cae el primario, pasa al otro chat; después vuelve a alertas.
-        reg.unregister(2);
-        assert!(reg.is_primary_tts(3));
-        reg.unregister(3);
-        assert!(reg.is_primary_tts(1));
-        reg.unregister(1);
-        assert!(!reg.has_primary());
-    }
 }

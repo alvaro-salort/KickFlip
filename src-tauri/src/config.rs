@@ -71,10 +71,11 @@ impl Default for AlertRule {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum TtsProvider {
+    // La v1.4.0 guardaba "webSpeech"; ahora cae en Edge Neural sin romper el config.
     #[default]
+    #[serde(alias = "webSpeech")]
     EdgeNeural,
     FishAudio,
-    WebSpeech,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -85,17 +86,6 @@ pub enum TtsTriggerMode {
     AllChat,
     KicksMin,
     RewardMatch,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub enum TtsAudioOutput {
-    /// El overlay si hay uno conectado; si no, la app. Una sola copia.
-    #[default]
-    Auto,
-    OverlayAndApp,
-    OverlayOnly,
-    AppOnly,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -134,7 +124,6 @@ pub struct TtsConfig {
     pub speed: f32,
     pub pitch: i32,
     pub volume: f32,
-    pub output_target: TtsAudioOutput,
 }
 
 impl Default for TtsConfig {
@@ -161,7 +150,6 @@ impl Default for TtsConfig {
             speed: 1.0,
             pitch: 0,
             volume: 0.9,
-            output_target: TtsAudioOutput::Auto,
         }
     }
 }
@@ -944,6 +932,60 @@ mod tests {
 
         let reloaded = ConfigStore::load(paths).expect("reload");
         assert_eq!(reloaded.snapshot().await.channel_slug, "elspreen");
+    }
+
+    #[test]
+    fn v1_4_0_config_with_removed_sections_still_loads() {
+        // Config real de la 1.4.0: trae secciones que la 1.5.0 ya no usa y
+        // "provider": "webSpeech", que debe caer en Edge Neural.
+        let raw = r##"{
+          "schemaVersion": 1,
+          "language": "es",
+          "channelSlug": "alvaro",
+          "overlayPort": 3877,
+          "overlayToken": "0123456789abcdef0123456789abcdef",
+          "writeLabelFiles": true,
+          "pusherKey": "34bf7a0ff419a2a775b9",
+          "pusherCluster": "us2",
+          "alerts": [],
+          "tts": {
+            "enabled": true,
+            "provider": "webSpeech",
+            "outputTarget": "auto",
+            "edgeVoiceId": "es-AR-TomasNeural",
+            "fishApiKey": "",
+            "fishVoiceId": "voz",
+            "fishModel": "s2.1-pro-free",
+            "triggerMode": "allChat",
+            "commandPrefix": "!tts",
+            "minKicks": 100,
+            "rewardMatch": "",
+            "minRole": "everyone",
+            "readUsername": false,
+            "antiSpam": true,
+            "maxChars": 180,
+            "minChars": 0,
+            "repeatWindowSecs": 0,
+            "emoteMode": "skip",
+            "maxQueueSize": 8,
+            "speed": 1.0,
+            "pitch": 0,
+            "volume": 0.9
+          },
+          "chatbot": { "enabled": true, "commands": [], "timers": [] },
+          "automod": { "enabled": true, "bannedWords": ["spam"] },
+          "overlays": {
+            "chatTheme": "street",
+            "goals": { "followers": { "title": "Meta", "current": 0, "target": 100, "accentColor": "#53FC18" } },
+            "brb": {}
+          },
+          "music": { "smtcEnabled": true, "requestsEnabled": true }
+        }"##;
+        let cfg: AppConfig = serde_json::from_str(raw).expect("v1.4.0 config must load");
+        assert_eq!(cfg.tts.provider, TtsProvider::EdgeNeural);
+        assert_eq!(cfg.channel_slug, "alvaro");
+        assert_eq!(cfg.overlays.chat_theme, "street");
+        assert_eq!(cfg.tts.volume, 0.9);
     }
 
     #[test]

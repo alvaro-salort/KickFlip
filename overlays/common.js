@@ -45,7 +45,8 @@
       if (closed) return;
       clearReconnect();
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const url = `${proto}//${window.location.host}/ws?token=${encodeURIComponent(token)}&widget=${encodeURIComponent(widget)}`;
+      const preview = params.get('preview') === '1' ? '&preview=1' : '';
+      const url = `${proto}//${window.location.host}/ws?token=${encodeURIComponent(token)}&widget=${encodeURIComponent(widget)}${preview}`;
       ws = new WebSocket(url);
 
       ws.addEventListener('open', () => {

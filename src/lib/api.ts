@@ -7,7 +7,6 @@ import type {
   KickOAuthStatus,
   KickStatusSnapshot,
   MusicSnapshot,
-  OverlayClients,
   SessionKind,
   SessionStatus,
   TtsProvider,
@@ -41,7 +40,6 @@ export async function subscribe(
 
 export const api = {
   getBootState: () => call<AppBootPayload>('get_boot_state'),
-  overlayClients: () => call<OverlayClients>('overlay_clients'),
   listActivity: (limit = 30) => call<ActivityEntry[]>('list_activity', { limit }),
   saveConfig: (next: AppConfig) => call<AppConfig>('save_config', { next }),
   connectKick: (channelSlug: string) =>
@@ -162,8 +160,7 @@ function createMockBoot(): AppBootPayload {
       maxQueueSize: 8,
       speed: 1.0,
       pitch: 0,
-      volume: 0.9,
-      outputTarget: 'overlayOnly'
+      volume: 0.9
     },
     chatbot: {
       enabled: true,
@@ -325,9 +322,6 @@ function browserMock<T>(cmd: string, args?: Record<string, unknown>): T {
   const boot = createMockBoot();
   if (cmd === 'get_boot_state') return boot as T;
   if (cmd === 'list_activity') return [] as T;
-  if (cmd === 'overlay_clients') {
-    return { counts: { alerts: 1, chat: 1 }, alertsDuplicates: false } as T;
-  }
   if (cmd === 'save_config' && args?.next) {
     mockConfigCache = args.next as AppConfig;
     return mockConfigCache as T;
