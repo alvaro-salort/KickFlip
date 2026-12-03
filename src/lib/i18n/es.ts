@@ -44,9 +44,9 @@ export const es = {
     replayAlert: 'Repetir alerta'
   },
   alerts: {
-    title: 'Alertas visuales y sonoras',
+    title: 'Alertas',
     subtitle: 'Reglas por evento, montos mínimos de Kicks, recompensas y medios locales.',
-    addRule: 'Nueva regla',
+    addRule: 'Nueva alerta',
     testRule: 'Probar',
     save: 'Guardar cambios',
     delete: 'Eliminar',

@@ -1,7 +1,8 @@
 ﻿<script lang="ts">
   import { onDestroy, untrack } from 'svelte';
   import { open } from '@tauri-apps/plugin-dialog';
-  import NavIcon from '../components/NavIcon.svelte';  import SaveBadge from '../components/SaveBadge.svelte';
+  import NavIcon from '../components/NavIcon.svelte';
+  import SaveBadge from '../components/SaveBadge.svelte';
   import { api } from '../lib/api';
   import { bindAutosave, createAutosave } from '../lib/autosave.svelte';
   import { t } from '../lib/i18n';
@@ -210,7 +211,8 @@
         testing = false;
         return;
       }
-      await api.testAlertRule(selectedRule.id);      onNotify('Alerta de prueba enviada al overlay');
+      await api.testAlertRule(selectedRule.id);
+      onNotify('Alerta de prueba enviada al overlay');
     } catch (err) {
       if (testTimer) {
         clearTimeout(testTimer);
@@ -240,6 +242,38 @@
     }
   }
 
+  /** Variables que tienen sentido para el evento: se insertan con un clic. */
+  function variablesFor(kind: EventKind): Array<{ token: string; label: string }> {
+    const list = [{ token: '{user}', label: 'Usuario' }];
+    if (kind === 'kicks' || kind === 'giftSub') list.push({ token: '{amount}', label: 'Cantidad' });
+    if (kind === 'raid') list.push({ token: '{amount}', label: 'Espectadores' });
+    if (kind === 'sub') list.push({ token: '{months}', label: 'Meses' });
+    if (kind === 'kicks') list.push({ token: '{message}', label: 'Mensaje' });
+    if (kind === 'reward') list.push({ token: '{reward}', label: 'Canje' });
+    return list;
+  }
+
+  function insertVariable(token: string): void {
+    if (!selectedRule) return;
+    const current = selectedRule.titleTemplate;
+    selectedRule.titleTemplate = current && !current.endsWith(' ') ? `${current} ${token}` : `${current}${token}`;
+    rules = [...rules];
+    saver.schedule();
+  }
+
+  function minAmountLabel(kind: EventKind): string | null {
+    switch (kind) {
+      case 'kicks':
+        return 'Mínimo de Kicks';
+      case 'giftSub':
+        return 'Mínimo de subs regaladas';
+      case 'raid':
+        return 'Mínimo de espectadores';
+      default:
+        return null;
+    }
+  }
+
   function renderTemplate(template: string): string {
     return template
       .replaceAll('{user}', 'SkaterArg')
@@ -261,7 +295,7 @@
   <div class="split-layout">
     <div class="panel list-col" data-search="alertas-lista">
       <div class="list-top">
-        <h2>Reglas</h2>
+        <h2>Tus alertas</h2>
         <button type="button" class="btn btn-secondary" onclick={() => (showTemplates = true)}>
           {t('alerts.addRule')}
         </button>
@@ -287,7 +321,7 @@
       </ul>
 
       {#if rules.length === 0}
-        <p class="muted empty-list">Todavía no hay reglas. Creá la primera con una plantilla.</p>
+        <p class="muted empty-list">Todavía no hay alertas.</p>
       {/if}
     </div>
 
@@ -304,7 +338,7 @@
                 onclick={testRule}
               >
                 <NavIcon name="play" size={14} />
-                {testing ? 'Probando…' : `${t('alerts.testRule')} en OBS`}
+                {testing ? 'Probando…' : t('alerts.testRule')}
               </button>
             </div>
             <button type="button" class="btn btn-danger" onclick={removeSelected}>
@@ -340,14 +374,12 @@
         <div class="form-grid">
           <label class="switch field-full">
             <input type="checkbox" bind:checked={selectedRule.enabled} />
-            <span>Regla activa</span>
+            <span>Activa</span>
           </label>
-          <p class="field-hint field-full">Si la desactivás, el evento sigue llegando pero no se muestra esta alerta.</p>
 
           <label class="field">
             <span class="muted">Nombre</span>
             <input class="input" type="text" bind:value={selectedRule.name} />
-            <span class="field-hint">Solo sirve para reconocer la regla en esta lista.</span>
           </label>
 
           <label class="field">
@@ -359,19 +391,15 @@
               <option value="kicks">Kicks</option>
               <option value="raid">Raid / Host</option>
             </select>
-            <span class="field-hint">
-              El evento de Kick que dispara esta alerta.
-            </span>
             {#if selectedRule.eventKind === 'follow'}
-              <span class="muted hint-xs">Kick ya no envía el nombre; la alerta usa «Nuevo seguidor».</span>
+              <span class="muted hint-xs">Kick no envía el nombre: se muestra «Nuevo seguidor».</span>
             {/if}
           </label>
 
           {#if selectedRule.eventKind === 'reward'}
             <label class="field field-full">
-              <span class="muted">Nombre del canje (* = todos)</span>
+              <span class="muted">Canje (vacío o * = todos)</span>
               <input class="input" type="text" bind:value={selectedRule.rewardMatch} placeholder="*" />
-              <span class="field-hint">Escribí el nombre exacto del canje o * para cualquier recompensa.</span>
             </label>
           {/if}
 
@@ -393,7 +421,6 @@
                 {t('alerts.uploadAudio')}
               </button>
             </div>
-            <span class="field-hint">Se reproduce al aparecer la alerta; si la alerta habla, el sonido se silencia.</span>
           </div>
 
           <label class="field" data-search="alertas-volumen">
@@ -406,7 +433,6 @@
               bind:value={selectedRule.volume}
               style={`--pct: ${Math.round(selectedRule.volume * 100)}%`}
             />
-            <span class="field-hint">Solo afecta a esta alerta, no al volumen general del TTS.</span>
           </label>
 
           <div class="field" data-search="alertas-texto">
@@ -417,29 +443,29 @@
               class="input"
               type="text"
               bind:value={selectedRule.titleTemplate}
-              placeholder="{'{user}'}"
+              placeholder="¡Gracias!"
             />
-            <span class="field-hint">
-              Texto grande de la alerta. Las variables como {'{user}'} o {'{amount}'} se completan solas.
-            </span>
+            <div class="var-chips" aria-label="Insertar dato">
+              {#each variablesFor(selectedRule.eventKind) as v (v.token)}
+                <button type="button" class="var-chip" onclick={() => insertVariable(v.token)}>+ {v.label}</button>
+              {/each}
+            </div>
           </div>
 
           <div class="field">
-            <span class="muted">Imagen / GIF / Video</span>
+            <span class="muted">Imagen, GIF o video</span>
             <div class="inline-row">
               <input class="input" type="text" bind:value={selectedRule.mediaFile} placeholder="Opcional" />
               <button type="button" class="btn btn-secondary shrink-btn" onclick={() => pickAsset('media')}>
                 {t('alerts.uploadMedia')}
               </button>
             </div>
-            <span class="field-hint">Si lo dejás vacío, se usa solo el texto y el sonido.</span>
           </div>
 
           <label class="switch field-full">
             <input type="checkbox" bind:checked={selectedRule.speakTts} />
-            <span>Leer esta alerta con voz TTS</span>
+            <span>Leer en voz alta</span>
           </label>
-          <p class="field-hint field-full">Cuando está activo, la alerta se lee y su sonido no suena para no duplicar audio.</p>
 
             <div class="field-full">
               <button
@@ -450,7 +476,7 @@
                 aria-expanded={showAdvanced}
               >
                 <span class="chev"><NavIcon name="chevronDown" size={16} /></span>
-                <span>Más opciones de la alerta</span>
+                <span>Más opciones</span>
               </button>
 
               {#if showAdvanced}
@@ -459,14 +485,14 @@
                     <label class="field field-full">
                       <span class="muted">Subtítulo</span>
                       <input class="input" type="text" bind:value={selectedRule.subtitleTemplate} />
-                      <span class="muted hint-xs">Se ve debajo del texto principal.</span>
                     </label>
 
-                    <label class="field">
-                      <span class="muted">Mínimo para que suene</span>
-                      <input class="input tabular" type="number" min="0" bind:value={selectedRule.minAmount} />
-                      <span class="field-hint">Kicks, subs o viewers mínimos. 0 = cualquier cantidad.</span>
-                    </label>
+                    {#if minAmountLabel(selectedRule.eventKind)}
+                      <label class="field">
+                        <span class="muted">{minAmountLabel(selectedRule.eventKind)}</span>
+                        <input class="input tabular" type="number" min="0" bind:value={selectedRule.minAmount} />
+                      </label>
+                    {/if}
 
                     <label class="field">
                       <span class="muted">Animación</span>
@@ -475,17 +501,15 @@
                         <option value="popSticker">Aparecer</option>
                         <option value="glitchFlip">Girar</option>
                       </select>
-                      <span class="field-hint">Cómo entra la tarjeta en pantalla.</span>
                     </label>
 
                     <label class="field">
                       <span class="muted">Color de acento</span>
                       <input class="input color-input" type="color" bind:value={selectedRule.accentColor} />
-                      <span class="field-hint">Se usa en el brillo, el borde y el texto de esta alerta.</span>
                     </label>
 
                     <label class="field">
-                      <span class="muted">Cuánto dura (segundos)</span>
+                      <span class="muted">Duración (segundos)</span>
                       <input
                         class="input tabular"
                         type="number"
@@ -497,13 +521,11 @@
                           selectedRule.durationMs = Math.round(Number(e.currentTarget.value) * 1000);
                         }}
                       />
-                      <span class="field-hint">Tiempo que queda visible antes de salir.</span>
                     </label>
 
                     <label class="field">
-                      <span class="muted">Esperar entre usos (segundos)</span>
+                      <span class="muted">Pausa por usuario (segundos)</span>
                       <input class="input tabular" type="number" min="0" max="3600" bind:value={selectedRule.cooldownSeconds} />
-                      <span class="field-hint">Evita que el mismo usuario dispare la alerta en ráfaga. 0 = sin espera.</span>
                     </label>
                   </div>
                 </div>
@@ -513,8 +535,7 @@
       {:else}
         <div class="editor-empty">
           <span class="empty-icon"><NavIcon name="bell" size={26} /></span>
-          <h2>Elegí una regla</h2>
-          <p class="muted">Seleccioná una regla de la izquierda o creá una nueva con una plantilla.</p>
+          <h2>Sin alerta elegida</h2>
           <button type="button" class="btn btn-primary" onclick={() => (showTemplates = true)}>
             {t('alerts.addRule')}
           </button>
@@ -536,7 +557,6 @@
       <div class="modal-head">
         <div>
           <h2 id="templates-title">¿Para qué evento es la alerta?</h2>
-          <p class="muted">Elegí una plantilla y después cambiá solo el texto.</p>
         </div>
         <button type="button" class="btn btn-ghost" aria-label="Cerrar" onclick={() => (showTemplates = false)}>
           ✕
@@ -548,7 +568,7 @@
           <button type="button" class="template-card" onclick={() => addFromTemplate(template)}>
             <span class="template-icon">
               <NavIcon
-                name={template.eventKind === 'kicks' ? 'music' : template.eventKind === 'sub' ? 'layers' : 'bell'}
+                name="bell"
                 size={20}
               />
             </span>
@@ -557,7 +577,7 @@
           </button>
         {/each}
         <button type="button" class="template-card is-blank" onclick={() => addFromTemplate()}>
-          <span class="template-icon"><NavIcon name="download" size={20} /></span>
+          <span class="template-icon"><NavIcon name="settings" size={20} /></span>
           <strong>Desde cero</strong>
           <span class="muted">Configurá todo a mano.</span>
         </button>
@@ -568,12 +588,33 @@
 
 {#if undoRule}
   <div class="undo-bar" role="status" aria-live="polite">
-    <span>Regla eliminada</span>
+    <span>Alerta eliminada</span>
     <button type="button" class="btn btn-secondary btn-sm" onclick={undoDelete}>Deshacer</button>
   </div>
 {/if}
 
 <style>
+  .var-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .var-chip {
+    padding: 3px 10px;
+    border-radius: var(--radius-pill);
+    border: 1px solid var(--border-subtle);
+    background-color: var(--bg-surface-low);
+    color: var(--text-secondary);
+    font-size: 0.75rem;
+    font-weight: 600;
+  }
+
+  .var-chip:hover {
+    color: var(--text-primary);
+    border-color: var(--border-strong);
+  }
+
   .view {
     display: flex;
     flex-direction: column;
@@ -808,10 +849,6 @@
     justify-content: center;
     gap: 10px;
     text-align: center;
-  }
-
-  .editor-empty p {
-    max-width: 320px;
   }
 
   .empty-icon {
