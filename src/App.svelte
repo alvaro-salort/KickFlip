@@ -612,7 +612,13 @@
       {:else if activeTab === 'tts'}
         <TtsView {config} {ttsStatus} onSave={saveTtsSection} onNotify={notify} />
       {:else if activeTab === 'chatbot'}
-        <ChatbotView {config} onSave={saveChatbotSection} onNotify={notify} />
+        <ChatbotView
+          {config}
+          onSave={saveChatbotSection}
+          onNotify={notify}
+          accountConnected={Boolean(status.oauthConnected)}
+          onConnectAccount={handleConnectAccount}
+        />
       {:else if activeTab === 'overlays'}
         <OverlaysView
           {config}

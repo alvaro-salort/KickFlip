@@ -67,12 +67,12 @@ export const es = {
     searchVoices: 'Buscar voces...'
   },
   chatbot: {
-    title: 'Chatbot del canal',
+    title: 'Chatbot',
     subtitle: 'Comandos personalizados con variables y anuncios automáticos programados.',
     tabCommands: 'Comandos',
-    tabTimers: 'Timers',
+    tabTimers: 'Anuncios',
     addCommand: 'Nuevo comando',
-    addTimer: 'Nuevo timer',
+    addTimer: 'Nuevo anuncio',
     testCommand: 'Probar comando'
   },
   automod: {

@@ -1,34 +1,37 @@
 ﻿<script lang="ts">
   import { onDestroy, untrack } from 'svelte';
-  import NavIcon from '../components/NavIcon.svelte';  import SaveBadge from '../components/SaveBadge.svelte';
+  import NavIcon from '../components/NavIcon.svelte';
+  import SaveBadge from '../components/SaveBadge.svelte';
   import { api } from '../lib/api';
-  import { bindAutosave, createAutosave } from '../lib/autosave.svelte';  import { t } from '../lib/i18n';
+  import { kickLogin } from '../lib/kickLogin.svelte';
+  import { bindAutosave, createAutosave } from '../lib/autosave.svelte';
+  import { t } from '../lib/i18n';
   import type { AppConfig, ChatCommand, ChatRole, ChatTimer, ChatbotConfig } from '../lib/types';
 
   interface Props {
     config: AppConfig;
     onSave: (next: AppConfig) => Promise<boolean>;
     onNotify: (msg: string, kind?: 'success' | 'error' | 'info') => void;
+    accountConnected: boolean;
+    onConnectAccount: () => void;
   }
 
+  // Etiquetas que se entienden sin ayuda: el token se inserta solo.
   const VARIABLES = [
-    { token: '$(user)', desc: 'Quien escribió el comando en el chat.' },
-    { token: '$(touser)', desc: 'Usuario mencionado después del comando (ej. !saludo @ana).' },
-    { token: '$(channel)', desc: 'Nombre de tu canal.' },
-    { token: '$(args)', desc: 'Todo el texto escrito después del comando.' },
-    { token: '$(count)', desc: 'Cuántas veces se usó este comando.' },
-    { token: '$(uptime)', desc: 'Tiempo que llevás transmitiendo en vivo.' },
-    { token: '$(viewers)', desc: 'Cantidad actual de espectadores.' },
-    { token: '$(followers)', desc: 'Total de seguidores del canal.' },
-    { token: '$(song)', desc: 'Canción que está sonando ahora.' },
-    { token: '$(queue)', desc: 'Próximas canciones en la cola de pedidos.' },
-    { token: '$(random 1-100)', desc: 'Número al azar entre 1 y 100.' }
+    { token: '$(user)', label: 'Quien escribe' },
+    { token: '$(touser)', label: 'A quién menciona' },
+    { token: '$(args)', label: 'Texto después del comando' },
+    { token: '$(channel)', label: 'Tu canal' },
+    { token: '$(count)', label: 'Veces usado' },
+    { token: '$(uptime)', label: 'Tiempo en vivo' },
+    { token: '$(viewers)', label: 'Espectadores' },
+    { token: '$(followers)', label: 'Seguidores' },
+    { token: '$(random 1-100)', label: 'Número al azar' }
   ];
 
-  let { config, onSave, onNotify }: Props = $props();
+  let { config, onSave, onNotify, accountConnected, onConnectAccount }: Props = $props();
   let chatbot = $state<ChatbotConfig>(untrack(() => $state.snapshot(config.chatbot)));
   let tab = $state<'commands' | 'timers'>('commands');
-  let showVarsHelp = $state(false);
   let expandedCmdId = $state<string | null>(null);
   let expandedTimerId = $state<string | null>(null);
   let testInput = $state('!hola');
@@ -207,9 +210,14 @@
       </button>
     </div>
   </div>
-  <p class="field-hint">
-    Si lo apagás, los comandos y los anuncios automáticos dejan de responder, pero el chat sigue conectado.
-  </p>
+  {#if !accountConnected}
+    <div class="panel account-banner">
+      <span>Sin cuenta conectada el bot no puede escribir en el chat.</span>
+      <button type="button" class="btn btn-primary" onclick={onConnectAccount}>
+        {kickLogin.busy ? 'Abrir el navegador de nuevo' : 'Conectar con Kick'}
+      </button>
+    </div>
+  {/if}
 
   {#if tab === 'commands'}
     <div class="panel" data-search="chatbot-comandos">
@@ -220,35 +228,11 @@
         </button>
       </div>
 
-      <div class="vars-bar">
-        <button
-          type="button"
-          class="vars-toggle"
-          aria-expanded={showVarsHelp}
-          onclick={() => (showVarsHelp = !showVarsHelp)}
-        >
-          <NavIcon name="info" size={14} />
-          ¿Qué variables puedo usar?
-        </button>
-      </div>
-
-      {#if showVarsHelp}
-        <div class="vars-guide">
-          {#each VARIABLES as v (v.token)}
-            <div class="guide-item">
-              <code class="mono guide-token">{v.token}</code>
-              <span class="muted">{v.desc}</span>
-            </div>
-          {/each}
-        </div>
-      {/if}
-
       {#if chatbot.commands.length === 0}
         <div class="empty-block">
           <span class="empty-icon"><NavIcon name="bot" size={24} /></span>
           <div>
             <strong>Todavía no hay comandos</strong>
-            <p class="muted">Creá uno y probalo abajo, en el chat simulado.</p>
           </div>
           <button type="button" class="btn btn-primary" onclick={addCommand}>Crear el primero</button>
         </div>
@@ -276,9 +260,9 @@
                   aria-label="Insertar variable"
                   onchange={(e) => insertVar(cmd, e)}
                 >
-                  <option value="">＋ Variable</option>
+                  <option value="">＋ Insertar dato</option>
                   {#each VARIABLES as v (v.token)}
-                    <option value={v.token}>{v.token}</option>
+                    <option value={v.token}>{v.label}</option>
                   {/each}
                 </select>
 
@@ -311,26 +295,22 @@
                         <option value="vip">VIPs</option>
                         <option value="moderator">Mods</option>
                       </select>
-                      <span class="field-hint">Rol mínimo para que el bot responda.</span>
                     </label>
                     <label class="field">
-                      <span class="muted">Esperar entre usos (seg)</span>
+                      <span class="muted">Pausa general (seg.)</span>
                       <input class="input tabular" type="number" min="0" bind:value={cmd.globalCooldownSecs} />
-                      <span class="field-hint">Pausa para todo el chat. 0 = sin pausa.</span>
                     </label>
                     <label class="field">
-                      <span class="muted">Esperar por usuario (seg)</span>
+                      <span class="muted">Pausa por usuario (seg.)</span>
                       <input class="input tabular" type="number" min="0" bind:value={cmd.userCooldownSecs} />
-                      <span class="field-hint">Pausa para la misma persona.</span>
                     </label>
                     <label class="field">
                       <span class="muted">Veces usado</span>
                       <input class="input tabular" type="number" min="0" bind:value={cmd.counter} />
-                      <span class="field-hint">Se puede usar con la variable $(count).</span>
                     </label>
                   </div>
                   <label class="field" style="margin-top: 10px;">
-                    <span class="muted">También responde a (separados por coma)</span>
+                    <span class="muted">Otros nombres del comando</span>
                     <input
                       class="input mono"
                       type="text"
@@ -338,7 +318,6 @@
                       placeholder="!saludo, !hi"
                       oninput={(e) => setAliases(cmd, e.currentTarget.value)}
                     />
-                    <span class="field-hint">Cada alias responde igual que el comando principal.</span>
                   </label>
                 </div>
               {/if}
@@ -349,7 +328,6 @@
         <div class="simulator" data-search="chatbot-probar">
           <div class="sim-head">
             <strong>Probar en el chat</strong>
-            <span class="muted">Escribí un comando y mirá qué responde.</span>
           </div>
           <div class="sim-row">
             <input
@@ -393,7 +371,6 @@
           <span class="empty-icon"><NavIcon name="bot" size={24} /></span>
           <div>
             <strong>Todavía no hay anuncios</strong>
-            <p class="muted">Un anuncio se repite solo cada cierta cantidad de minutos.</p>
           </div>
           <button type="button" class="btn btn-primary" onclick={addTimer}>Crear el primero</button>
         </div>
@@ -406,8 +383,8 @@
                   <input type="checkbox" bind:checked={timer.enabled} aria-label="Anuncio activo" />
                 </label>
                 <label class="field cmd-trigger">
-                  <span class="micro">Nombre</span>
-                  <input class="input" type="text" bind:value={timer.name} placeholder="Nombre" />
+                  <span class="micro">Cada (minutos)</span>
+                  <input class="input tabular" type="number" min="1" bind:value={timer.intervalMinutes} />
                 </label>
                 <label class="field cmd-response">
                   <span class="micro">Mensaje</span>
@@ -418,9 +395,9 @@
                   aria-label="Insertar variable"
                   onchange={(e) => insertVar(timer, e)}
                 >
-                  <option value="">＋ Variable</option>
+                  <option value="">＋ Insertar dato</option>
                   {#each VARIABLES as v (v.token)}
-                    <option value={v.token}>{v.token}</option>
+                    <option value={v.token}>{v.label}</option>
                   {/each}
                 </select>
                   <button
@@ -443,14 +420,12 @@
                 <div class="advanced-box adv-nested">
                   <div class="adv-grid-2">
                     <label class="field">
-                      <span class="muted">Cada cuántos minutos</span>
-                      <input class="input tabular" type="number" min="1" bind:value={timer.intervalMinutes} />
-                      <span class="field-hint">El primer envío espera este intervalo desde que conectás.</span>
+                      <span class="muted">Nombre (solo para vos)</span>
+                      <input class="input" type="text" bind:value={timer.name} />
                     </label>
                     <label class="field">
-                      <span class="muted">Mensajes mínimos antes de enviar</span>
+                      <span class="muted">Solo si hubo al menos N mensajes</span>
                       <input class="input tabular" type="number" min="0" bind:value={timer.minChatLines} />
-                      <span class="field-hint">No anuncia si el chat está quieto. 0 = enviar siempre.</span>
                     </label>
                   </div>
                 </div>
@@ -471,6 +446,14 @@
 {/if}
 
 <style>
+  .account-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    border-color: var(--accent-warn);
+  }
+
   .view {
     display: flex;
     flex-direction: column;
@@ -489,50 +472,6 @@
   .title-line {
     display: flex;
     align-items: center;
-  }
-
-  .vars-bar {
-    display: flex;
-    justify-content: flex-start;
-    margin: 10px 0 12px;
-  }
-
-  .vars-toggle {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-size: var(--text-sm);
-    color: var(--text-secondary);
-    font-weight: 600;
-    padding: 4px 0;
-    cursor: pointer;
-  }
-
-  .vars-toggle:hover {
-    color: var(--kick-neon);
-  }
-
-  .vars-guide {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 8px 16px;
-    padding: 12px 14px;
-    margin-bottom: 14px;
-    border-radius: var(--radius-md);
-    background-color: var(--bg-asphalt);
-    border: 1px solid var(--border-subtle);
-  }
-
-  .guide-item {
-    display: flex;
-    align-items: baseline;
-    gap: 8px;
-  }
-
-  .guide-token {
-    color: var(--kick-neon);
-    font-size: 0.78rem;
-    white-space: nowrap;
   }
 
   .items-list {
@@ -703,10 +642,6 @@
 
   .empty-block strong {
     display: block;
-  }
-
-  .empty-block p {
-    margin: 2px 0 0;
   }
 
   .empty-block .btn {
