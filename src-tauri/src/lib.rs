@@ -13,7 +13,7 @@ pub mod tts;
 use activity::{ActivityEntry, ActivityLog};
 use alerts::{synthetic_test_event, AlertMatcher, TriggeredAlert};
 use automod::{AutoMod, ModLogEntry};
-use chatbot::{Chatbot, ChatbotContext, CommandAction};
+use chatbot::{Chatbot, ChatbotContext, CommandResult};
 use config::{sanitize_asset_filename, write_bytes_atomic, AppConfig, AppPaths, ConfigStore};
 use error::{AppError, AppResult};
 use events::{
@@ -290,6 +290,36 @@ fn spawn_event_pipeline(
     });
 }
 
+/// Los roles solo se consultan cuando algo realmente los exige. Antes se
+/// consultaba en cada `!mensaje`, y un fallo de Cloudflare podía frenar el
+/// pipeline varios segundos.
+fn event_needs_roles(cfg: &AppConfig, event: &KickEvent) -> bool {
+    if event.kind != EventKind::Chat || event.test {
+        return false;
+    }
+    let trimmed = event.message.trim();
+    let tts_needs_roles = cfg.tts.enabled
+        && cfg.tts.min_role > ChatRole::Everyone
+        && (cfg.tts.trigger_mode == config::TtsTriggerMode::AllChat
+            || (cfg.tts.trigger_mode == config::TtsTriggerMode::CommandOnly
+                && trimmed.starts_with('!')));
+    if tts_needs_roles {
+        return true;
+    }
+    if !trimmed.starts_with('!') || !cfg.chatbot.enabled {
+        return false;
+    }
+    let trigger = trimmed
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_lowercase();
+    cfg.chatbot
+        .commands
+        .iter()
+        .any(|cmd| cmd.enabled && cmd.min_role > ChatRole::Everyone && chatbot::matches_command(cmd, &trigger))
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn process_single_event(
     app: &AppHandle,
@@ -307,13 +337,7 @@ async fn process_single_event(
     mut event: KickEvent,
 ) {
     let cfg = config_store.snapshot_arc().await;
-    let needs_roles = event.kind == EventKind::Chat
-        && !event.test
-        && (event.message.trim_start().starts_with('!')
-            || (cfg.tts.enabled
-                && cfg.tts.trigger_mode == config::TtsTriggerMode::AllChat
-                && cfg.tts.min_role == crate::events::ChatRole::Follower));
-    if needs_roles {
+    if event_needs_roles(&cfg, &event) {
         kick.enrich_chat_roles(&mut event).await;
     }
     if event.kind == EventKind::Follow && !event.test {
@@ -533,52 +557,86 @@ async fn process_single_event(
         let ctx = ChatbotContext::from_status(&status, &now_playing, &queue_summary);
 
         let mut cb_cfg = cfg.chatbot.clone();
-        let action = chatbot.lock().await.handle_message(&mut cb_cfg, &event, &ctx);
+        let result = chatbot.lock().await.handle_message(&mut cb_cfg, &event, &ctx);
 
-        if let Some(act) = action {
-            match act {
-                CommandAction::Reply(text) => {
-                    let counts: HashMap<String, u64> =
-                        cb_cfg.commands.iter().map(|c| (c.id.clone(), c.counter)).collect();
-                    config_store
-                        .update_in_memory(|draft| {
-                            for cmd in &mut draft.chatbot.commands {
-                                if let Some(val) = counts.get(&cmd.id) {
-                                    cmd.counter = cmd.counter.max(*val);
-                                }
-                            }
-                        })
-                        .await;
-                    if !event.test {
-                        let kick_c = Arc::clone(kick);
-                        let app_c = app.clone();
-                        tokio::spawn(async move {
-                            if let Err(err) = kick_c.send_chat_message(&app_c, &text).await {
-                                tracing::warn!(error = %err, "bot reply failed");
-                                let _ = app_c.emit(
-                                    "kickflip:chatbot-error",
-                                    serde_json::json!({ "message": err.to_string() }),
-                                );
-                            }
-                        });
-                    }
+        match result {
+            CommandResult::NotACommand => {}
+            CommandResult::Skipped { trigger, reason } => {
+                if !event.test {
+                    record_activity(
+                        app,
+                        "commands",
+                        format!("Comando {trigger} omitido"),
+                        reason.to_string(),
+                        "skipped",
+                    )
+                    .await;
                 }
-                CommandAction::PermitUser { username, seconds } => {
-                    automod.lock().await.permit_user(&username, seconds);
+            }
+            CommandResult::Reply { trigger, text } => {
+                let counts: HashMap<String, u64> =
+                    cb_cfg.commands.iter().map(|c| (c.id.clone(), c.counter)).collect();
+                config_store
+                    .update_in_memory(|draft| {
+                        for cmd in &mut draft.chatbot.commands {
+                            if let Some(val) = counts.get(&cmd.id) {
+                                cmd.counter = cmd.counter.max(*val);
+                            }
+                        }
+                    })
+                    .await;
+                if !event.test {
+                    record_activity(
+                        app,
+                        "commands",
+                        format!("Comando {trigger} respondió"),
+                        text.clone(),
+                        "shown",
+                    )
+                    .await;
                     let kick_c = Arc::clone(kick);
                     let app_c = app.clone();
                     tokio::spawn(async move {
-                        let text =
-                            format!("@{username} tiene permiso para enlaces por {seconds}s.");
                         if let Err(err) = kick_c.send_chat_message(&app_c, &text).await {
                             tracing::warn!(error = %err, "bot reply failed");
                             let _ = app_c.emit(
                                 "kickflip:chatbot-error",
                                 serde_json::json!({ "message": err.to_string() }),
                             );
+                            record_activity(
+                                &app_c,
+                                "commands",
+                                format!("No se pudo responder {trigger}"),
+                                err.to_string(),
+                                "error",
+                            )
+                            .await;
                         }
                     });
                 }
+            }
+            CommandResult::PermitUser { username, seconds } => {
+                automod.lock().await.permit_user(&username, seconds);
+                let kick_c = Arc::clone(kick);
+                let app_c = app.clone();
+                tokio::spawn(async move {
+                    let text = format!("@{username} tiene permiso para enlaces por {seconds}s.");
+                    if let Err(err) = kick_c.send_chat_message(&app_c, &text).await {
+                        tracing::warn!(error = %err, "bot reply failed");
+                        let _ = app_c.emit(
+                            "kickflip:chatbot-error",
+                            serde_json::json!({ "message": err.to_string() }),
+                        );
+                        record_activity(
+                            &app_c,
+                            "commands",
+                            String::from("No se pudo responder !permit"),
+                            err.to_string(),
+                            "error",
+                        )
+                        .await;
+                    }
+                });
             }
         }
     }
@@ -657,7 +715,6 @@ async fn emit_alert(
         .await;
     }
     let _ = app.emit("kickflip:tts-status", &tts.status().await);
-    let _ = app.emit("kickflip:alert", &alert);
     overlay.lock().await.broadcast_to(
         "alerts",
         &serde_json::json!({
@@ -1031,6 +1088,7 @@ async fn connect_kick(
     channel_slug: String,
     state: State<'_, Arc<AppRuntime>>,
 ) -> Result<KickStatusSnapshot, String> {
+    let previous_slug = state.kick.status().await.channel_slug;
     let cfg = state
         .config_store
         .update(|draft| draft.channel_slug = channel_slug.clone())
@@ -1091,6 +1149,12 @@ async fn connect_kick(
         )
         .await
         .map_err(String::from)?;
+
+    if previous_slug != cfg.channel_slug {
+        // Cambió el canal: ni los eventos ni los roles cacheados del anterior sirven.
+        state.recent_events.lock().await.clear();
+        state.kick.clear_role_cache().await;
+    }
 
     if !snap.channel_slug.is_empty() && snap.channel_slug != cfg.channel_slug {
         let canonical = snap.channel_slug.clone();
@@ -1271,7 +1335,6 @@ async fn timeout_kick_user(
 
 #[tauri::command]
 async fn test_alert_rule(
-    app: AppHandle,
     rule_id: String,
     state: State<'_, Arc<AppRuntime>>,
 ) -> Result<(), String> {
@@ -1287,7 +1350,6 @@ async fn test_alert_rule(
         .send(event)
         .await
         .map_err(|err| err.to_string())?;
-    let _ = app.emit("kickflip:test-triggered", &rule_id);
     Ok(())
 }
 
@@ -1472,11 +1534,12 @@ async fn test_chatbot_command(
     let mut cb_cfg = cfg.chatbot.clone();
     let mut bot = state.chatbot.lock().await;
     match bot.handle_message(&mut cb_cfg, &event, &ctx) {
-        Some(CommandAction::Reply(msg)) => Ok(msg),
-        Some(CommandAction::PermitUser { username, seconds }) => {
+        CommandResult::Reply { text, .. } => Ok(text),
+        CommandResult::PermitUser { username, seconds } => {
             Ok(format!("Permitido @{username} por {seconds}s"))
         }
-        None => Err(String::from("No coincidió ningún comando activo.")),
+        CommandResult::Skipped { reason, .. } => Err(String::from(reason)),
+        CommandResult::NotACommand => Err(String::from("No coincidió ningún comando activo.")),
     }
 }
 

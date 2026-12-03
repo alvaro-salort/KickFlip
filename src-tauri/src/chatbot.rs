@@ -44,8 +44,10 @@ impl ChatbotContext {
     }
 }
 
-pub enum CommandAction {
-    Reply(String),
+pub enum CommandResult {
+    NotACommand,
+    Skipped { trigger: String, reason: &'static str },
+    Reply { trigger: String, text: String },
     PermitUser { username: String, seconds: u64 },
 }
 
@@ -85,31 +87,51 @@ impl Chatbot {
         cfg: &mut ChatbotConfig,
         event: &KickEvent,
         ctx: &ChatbotContext,
-    ) -> Option<CommandAction> {
+    ) -> CommandResult {
         if !cfg.enabled || event.kind != EventKind::Chat {
-            return None;
+            return CommandResult::NotACommand;
         }
         let trimmed = event.message.trim();
         if !trimmed.starts_with('!') {
-            return None;
+            return CommandResult::NotACommand;
         }
-        let mut parts = trimmed.splitn(2, char::is_whitespace);
-        let trigger = parts.next()?.to_lowercase();
-        let args = parts.next().unwrap_or("").trim();
+        let (trigger, args) = match trimmed.split_once(char::is_whitespace) {
+            Some((head, rest)) => (head.to_lowercase(), rest.trim()),
+            None => (trimmed.to_lowercase(), ""),
+        };
 
         if trigger == "!permit" && event.user.has_at_least(crate::events::ChatRole::Moderator) {
-            return parse_permit_command(args);
+            return match parse_permit_command(args) {
+                Some((username, seconds)) => CommandResult::PermitUser { username, seconds },
+                None => CommandResult::NotACommand,
+            };
         }
 
         let now = Instant::now();
-        let cmd_idx = cfg.commands.iter().position(|cmd| matches_command(cmd, &trigger))?;
+        let Some(cmd_idx) = cfg.commands.iter().position(|cmd| matches_command(cmd, &trigger))
+        else {
+            return CommandResult::NotACommand;
+        };
+        let command_trigger = cfg.commands[cmd_idx].trigger.clone();
         let cmd = &mut cfg.commands[cmd_idx];
 
-        if !cmd.enabled || !event.user.has_at_least(cmd.min_role) {
-            return None;
+        if !cmd.enabled {
+            return CommandResult::Skipped {
+                trigger: command_trigger,
+                reason: "El comando está desactivado.",
+            };
+        }
+        if !event.user.has_at_least(cmd.min_role) {
+            return CommandResult::Skipped {
+                trigger: command_trigger,
+                reason: "El usuario no tiene el rol mínimo del comando.",
+            };
         }
         if !event.test && self.is_on_cooldown(cmd, &event.user.username, now) {
-            return None;
+            return CommandResult::Skipped {
+                trigger: command_trigger,
+                reason: "En espera por el cooldown del comando.",
+            };
         }
 
         cmd.counter += 1;
@@ -117,7 +139,10 @@ impl Chatbot {
         if !event.test {
             self.mark_cooldown(cmd, &event.user.username, now);
         }
-        Some(CommandAction::Reply(reply))
+        CommandResult::Reply {
+            trigger: command_trigger,
+            text: reply,
+        }
     }
 
     pub fn poll_due_timers(
@@ -189,7 +214,7 @@ impl Chatbot {
     }
 }
 
-fn parse_permit_command(args: &str) -> Option<CommandAction> {
+fn parse_permit_command(args: &str) -> Option<(String, u64)> {
     let mut parts = args.split_whitespace();
     let target = parts.next()?.trim_start_matches('@').to_string();
     if target.is_empty() {
@@ -200,13 +225,10 @@ fn parse_permit_command(args: &str) -> Option<CommandAction> {
         .and_then(|s| s.parse::<u64>().ok())
         .unwrap_or(60)
         .clamp(10, 600);
-    Some(CommandAction::PermitUser {
-        username: target,
-        seconds: secs,
-    })
+    Some((target, secs))
 }
 
-fn matches_command(cmd: &ChatCommand, trigger_lower: &str) -> bool {
+pub fn matches_command(cmd: &ChatCommand, trigger_lower: &str) -> bool {
     cmd.trigger.trim().to_lowercase() == trigger_lower
         || cmd
             .aliases
@@ -303,10 +325,59 @@ mod tests {
             queue_summary: String::from("2 canciones"),
         };
 
-        let Some(CommandAction::Reply(reply)) = bot.handle_message(&mut cfg, &event, &ctx) else {
+        let CommandResult::Reply { text: reply, .. } = bot.handle_message(&mut cfg, &event, &ctx)
+        else {
             panic!("expected reply");
         };
         assert_eq!(reply, "Alvaro abrazó a Santi (#1)");
         assert_eq!(cfg.commands[0].counter, 1);
+    }
+
+    #[test]
+    fn skipped_commands_report_a_reason() {
+        let mut bot = Chatbot::new();
+        let mut cfg = ChatbotConfig {
+            enabled: true,
+            commands: vec![ChatCommand {
+                trigger: String::from("!hola"),
+                enabled: false,
+                min_role: ChatRole::Moderator,
+                ..Default::default()
+            }],
+            timers: vec![],
+        };
+        let event = KickEvent {
+            kind: EventKind::Chat,
+            user: ChatUser {
+                username: String::from("viewer"),
+                display_name: String::from("Viewer"),
+                ..Default::default()
+            },
+            message: String::from("!hola"),
+            ..Default::default()
+        };
+        let ctx = ChatbotContext {
+            channel: String::from("kickflip"),
+            viewers: 0,
+            followers: 0,
+            category: String::new(),
+            title: String::new(),
+            uptime: String::from("offline"),
+            now_playing: String::new(),
+            queue_summary: String::new(),
+        };
+
+        let CommandResult::Skipped { reason, .. } = bot.handle_message(&mut cfg, &event, &ctx)
+        else {
+            panic!("expected skipped");
+        };
+        assert!(reason.contains("desactivado"));
+
+        cfg.commands[0].enabled = true;
+        let CommandResult::Skipped { reason, .. } = bot.handle_message(&mut cfg, &event, &ctx)
+        else {
+            panic!("expected role skip");
+        };
+        assert!(reason.contains("rol"));
     }
 }

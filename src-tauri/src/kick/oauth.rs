@@ -194,11 +194,16 @@ pub fn clear_tokens(paths: &AppPaths) {
 }
 
 fn http_client() -> AppResult<reqwest::Client> {
-    reqwest::Client::builder()
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    if let Some(client) = CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let client = reqwest::Client::builder()
         .use_native_tls()
         .timeout(Duration::from_secs(20))
         .build()
-        .map_err(AppError::from)
+        .map_err(AppError::from)?;
+    Ok(CLIENT.get_or_init(|| client).clone())
 }
 
 async fn post_token(body: String) -> AppResult<TokenResponse> {

@@ -164,7 +164,7 @@ impl KickClient {
     }
 
     pub async fn is_own_recent_message(&self, username: &str, message: &str) -> bool {
-        let sender = username.trim().to_ascii_lowercase();
+        let sender = normalize_handle(username);
         let norm = message.trim().to_lowercase();
 
         // Primero el texto: es la única señal cuando la sesión es OAuth (no hay
@@ -178,19 +178,29 @@ impl KickClient {
             guard.iter().any(|(m, _)| m == &norm)
         };
 
-        let bot_user = {
+        let (oauth_user, bot_user) = {
             let snap = self.status.read().await;
-            snap.bot_session
-                .logged_in
-                .then(|| snap.bot_session.username.trim().to_ascii_lowercase())
+            (
+                normalize_handle(&snap.oauth_username),
+                snap.bot_session
+                    .logged_in
+                    .then(|| normalize_handle(&snap.bot_session.username)),
+            )
         };
 
-        // La cuenta OAuth es la del streamer: sus mensajes manuales (por
-        // ejemplo !hola) tienen que seguir el flujo normal. Los mensajes que
-        // manda la app se detectan por texto en `sent_matches`.
-        let own_users: Vec<String> = bot_user.into_iter().collect();
+        // Con OAuth, el streamer manda sus propios `!comandos`: solo se ignoran
+        // si además del texto el emisor es la propia cuenta autorizada (el eco
+        // del mensaje que envió la app). Un viewer repitiendo el texto no cae acá.
+        if !oauth_user.is_empty() {
+            return sent_matches && sender == oauth_user;
+        }
 
+        let own_users: Vec<String> = bot_user.into_iter().collect();
         message_is_own(sent_matches, &sender, &own_users)
+    }
+
+    pub async fn clear_role_cache(&self) {
+        self.user_roles.lock().await.clear();
     }
 
     pub async fn close_session_windows(&self, app: &AppHandle) {
@@ -272,7 +282,7 @@ impl KickClient {
             _ => {
                 // Cloudflare puede rechazar el TLS de reqwest; curl.exe sí pasa.
                 let Some((status, raw)) =
-                    tokio::time::timeout(Duration::from_secs(3), curl_request("GET", &url_str, None))
+                    tokio::time::timeout(Duration::from_secs(2), curl_request("GET", &url_str, None))
                         .await
                         .ok()
                         .flatten()
@@ -451,7 +461,7 @@ impl KickClient {
                         guard.started_at = fresh.started_at;
                         (
                             guard.clone(),
-                            new_followers > previous_followers,
+                            follower_grew(previous_followers, reported_followers),
                             new_followers,
                         )
                     };
@@ -695,9 +705,13 @@ impl KickClient {
             .focused(false)
             .skip_taskbar(true)
             .initialization_script(&init_script);
-        let window = builder
-            .build()
-            .map_err(|err| AppError::Window(err.to_string()))?;
+        let window = match builder.build() {
+            Ok(window) => window,
+            Err(err) => {
+                self.pending_calls.remove(&call_id).await;
+                return Err(AppError::Window(err.to_string()));
+            }
+        };
 
         let outcome = tokio::time::timeout(Duration::from_secs(20), rx).await;
         if outcome.is_err() {
@@ -860,7 +874,7 @@ impl KickClient {
                 snap.broadcaster_user_id
             } else {
                 match official::authorized_user(&token).await {
-                    Ok((id, name)) if name.eq_ignore_ascii_case(snap.channel_slug.trim()) => id,
+                    Ok((id, name)) if handles_match(&name, &snap.channel_slug) => id,
                     _ => 0,
                 }
             };
@@ -868,6 +882,9 @@ impl KickClient {
                 return Err(AppError::Kick(String::from(
                     "no se pudo resolver el user_id del streamer; reconectá el canal",
                 )));
+            }
+            if snap.broadcaster_user_id == 0 {
+                self.status.write().await.broadcaster_user_id = broadcaster_id;
             }
             // Se registra antes de enviar: el eco de Pusher puede llegar primero.
             self.record_sent_message(message).await;
@@ -1046,6 +1063,16 @@ impl KickClient {
     }
 }
 
+/// Kick usa indistintamente `_` y `-` en los handles. Normalizar evita que
+/// "mi-canal" y "mi_canal" se traten como cuentas distintas.
+pub fn normalize_handle(raw: &str) -> String {
+    raw.trim().to_ascii_lowercase().replace('_', "-")
+}
+
+fn handles_match(left: &str, right: &str) -> bool {
+    normalize_handle(left) == normalize_handle(right)
+}
+
 /// Un mensaje es propio si acabamos de mandar ese mismo texto o si lo mandó una
 /// cuenta que nos pertenece (bot legacy o la autorizada por OAuth).
 fn message_is_own(sent_text_matches: bool, sender_lower: &str, own_users: &[String]) -> bool {
@@ -1211,6 +1238,16 @@ fn apply_role_flags(event: &mut KickEvent, flags: UserRoleFlags) {
             event.user.roles.push(role);
         }
     }
+}
+
+/// Sin un conteo previo no hay forma de saber si creció: el primer fetch no
+/// debe disparar un follow falso.
+fn follower_grew(previous: u64, reported: u64) -> bool {
+    if previous == 0 {
+        return false;
+    }
+    let current = if reported == 0 { previous } else { reported };
+    current > previous
 }
 
 fn polled_follow_event(slug: &str, followers: u64) -> KickEvent {
@@ -1513,6 +1550,38 @@ mod tests {
             }
             other => panic!("expected centrifugo, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn handles_normalize_underscores_and_case() {
+        assert_eq!(normalize_handle("  Alvaro_99 "), "alvaro-99");
+        assert!(handles_match("Alvaro_99", "alvaro-99"));
+        assert!(handles_match("tomas-kj4", "Tomas_KJ4"));
+        assert!(!handles_match("alvaro", "otro"));
+    }
+
+    #[tokio::test]
+    async fn own_messages_require_text_and_oauth_sender() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = AppPaths::from_root(dir.path()).expect("paths");
+        let client = KickClient::new(paths);
+        client.status.write().await.oauth_username = String::from("Alvaro_99");
+
+        client.record_sent_message("!hola").await;
+        // El eco del propio bot se ignora...
+        assert!(client.is_own_recent_message("alvaro-99", "!hola").await);
+        // ...pero un viewer que repite el texto no.
+        assert!(!client.is_own_recent_message("viewer", "!hola").await);
+        // Y el streamer puede usar comandos que no mandó la app.
+        assert!(!client.is_own_recent_message("alvaro_99", "!otro").await);
+    }
+
+    #[test]
+    fn follower_growth_ignores_the_first_poll() {
+        assert!(!follower_grew(0, 120));
+        assert!(follower_grew(120, 121));
+        assert!(!follower_grew(120, 120));
+        assert!(!follower_grew(120, 0));
     }
 
     #[ignore]

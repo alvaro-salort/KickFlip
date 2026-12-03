@@ -6,6 +6,7 @@
 
 use crate::error::{AppError, AppResult};
 use serde_json::json;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 const API_BASE: &str = "https://api.kick.com/public/v1";
@@ -13,12 +14,17 @@ const TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_CONTENT_CHARS: usize = 500;
 
 fn client() -> AppResult<reqwest::Client> {
-    reqwest::Client::builder()
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    if let Some(client) = CLIENT.get() {
+        return Ok(client.clone());
+    }
+    let client = reqwest::Client::builder()
         .use_native_tls()
         .timeout(TIMEOUT)
         .user_agent(concat!("KickFlip/", env!("CARGO_PKG_VERSION")))
         .build()
-        .map_err(AppError::from)
+        .map_err(AppError::from)?;
+    Ok(CLIENT.get_or_init(|| client).clone())
 }
 
 async fn expect_success(request: reqwest::RequestBuilder) -> AppResult<()> {
