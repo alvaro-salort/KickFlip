@@ -19,6 +19,7 @@
     onUpdateStatus: (next: KickStatusSnapshot) => void;
     onUpdateAvailable: (ev: UpdateAvailableEvent) => void;
     onConfigImported: (next: AppConfig) => void;
+    onOauthLinked: (channelSlug: string) => void;
     onNotify: (msg: string, kind?: 'success' | 'error' | 'info') => void;
   }
 
@@ -30,6 +31,7 @@
     onUpdateStatus,
     onUpdateAvailable,
     onConfigImported,
+    onOauthLinked,
     onNotify
   }: Props = $props();
   let draft = $state<AppConfig>(untrack(() => $state.snapshot(config)));
@@ -44,7 +46,8 @@
     connected: false,
     expired: false,
     expiresAt: 0,
-    userName: ''
+    userName: '',
+    channelSlug: ''
   });
   let oauthBusy = $state(false);
   let probing = $state(false);
@@ -62,6 +65,13 @@
     }
   }
 
+  // Si el backend pierde la sesión (refresh rechazado), reflejarlo acá también.
+  $effect(() => {
+    if (!status.oauthConnected && untrack(() => oauth.connected) && !oauthBusy) {
+      void refreshOauth();
+    }
+  });
+
   onMount(() => {
     void refreshOauth();
     void checkOverlayServer(overlayBaseUrl);
@@ -75,21 +85,30 @@
     probing = false;
   }
 
+  // Cada clic abre un intento nuevo y el backend cancela el anterior: si el
+  // streamer cerró la pestaña sin querer, puede volver a abrirla sin esperar.
+  let oauthAttempt = 0;
+
   async function connectOauth(): Promise<void> {
-    if (oauthBusy) return;
+    const attempt = ++oauthAttempt;
     oauthBusy = true;
     onNotify('Terminá la autorización en el navegador…', 'info');
     try {
       const next = await api.startKickOAuth();
+      if (attempt !== oauthAttempt) return;
       if (next) oauth = next;
-      onNotify(
-        oauth.connected ? 'Cuenta autorizada con Kick' : 'Kick no devolvió la autorización',
-        oauth.connected ? 'success' : 'error'
-      );
+      if (oauth.connected) {
+        onNotify('Cuenta conectada con Kick');
+        onOauthLinked(oauth.channelSlug);
+      } else {
+        onNotify('Kick no devolvió la autorización', 'error');
+      }
     } catch (err) {
+      // El intento viejo termina con error al ser reemplazado: no es un fallo.
+      if (attempt !== oauthAttempt) return;
       onNotify(String(err), 'error');
     } finally {
-      oauthBusy = false;
+      if (attempt === oauthAttempt) oauthBusy = false;
     }
   }
 
@@ -249,10 +268,10 @@
           <button
             type="button"
             class="btn btn-primary"
-            disabled={oauthBusy}
             onclick={connectOauth}
+            title={oauthBusy ? 'Abre de nuevo la página de Kick en el navegador' : undefined}
           >
-            {oauthBusy ? 'Esperando…' : oauth.connected ? 'Volver a conectar' : 'Conectar con Kick'}
+            {oauthBusy ? 'Abrir el navegador de nuevo' : oauth.connected ? 'Volver a conectar' : 'Conectar con Kick'}
           </button>
           {#if oauth.connected}
             <button type="button" class="btn btn-danger" onclick={disconnectOauth}>Quitar</button>

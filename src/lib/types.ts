@@ -67,6 +67,8 @@ export interface KickOAuthStatus {
   expired: boolean;
   expiresAt: number;
   userName: string;
+  /** Canal de la cuenta autorizada; solo viene al terminar el login. */
+  channelSlug: string;
 }
 
 export interface KickStatusSnapshot {

@@ -140,9 +140,15 @@
       notify('Escribí el nombre de tu canal de Kick.', 'error');
       return;
     }
+    await connectChannel(slug);
+  }
+
+  async function connectChannel(slug: string, quiet = false): Promise<void> {
+    if (!status || connecting) return;
     if (slug.toLowerCase() !== (status.channelSlug || '').toLowerCase()) {
       resetChannelSession();
     }
+    channelInput = slug;
     connecting = true;
     try {
       status = await api.connectKick(slug);
@@ -150,10 +156,18 @@
         channelInput = status.channelSlug;
       }
     } catch (err) {
-      notify(String(err), 'error');
+      // Al arrancar solo se marca en la tarjeta del canal; un toast al abrir
+      // la app sin internet asusta más de lo que ayuda.
+      if (!quiet) notify(String(err), 'error');
     } finally {
       connecting = false;
     }
+  }
+
+  /** Tras el login, si no hay canal conectado, conectar directo al de la cuenta. */
+  function handleOauthLinked(slug: string): void {
+    if (!slug || channelActive) return;
+    void connectChannel(slug);
   }
 
   async function toggleTts(): Promise<void> {
@@ -286,6 +300,11 @@
         for (const off of subs) off();
       } else {
         unsubs.push(...subs);
+        // Reconectar solo al último canal: el streamer abre la app y ya está.
+        const savedSlug = initial.config.channelSlug.trim();
+        if (savedSlug && initial.status.state === 'disconnected') {
+          void connectChannel(savedSlug, true);
+        }
       }
     } catch (err) {
       notify(String(err), 'error');
@@ -515,6 +534,7 @@
             config = c;
             channelInput = c.channelSlug;
           }}
+          onOauthLinked={handleOauthLinked}
           onNotify={notify}
         />
       {/if}
