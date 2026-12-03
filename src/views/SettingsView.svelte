@@ -4,7 +4,7 @@
   import NavIcon from '../components/NavIcon.svelte';
   import { api } from '../lib/api';
   import { kickLogin } from '../lib/kickLogin.svelte';
-  import { checkOverlayServer, overlayHealth, probeObs } from '../lib/overlayHealth.svelte';
+  import { checkOverlayServer, overlayHealth } from '../lib/overlayHealth.svelte';
   import { t } from '../lib/i18n';
   import type {
     AppConfig,
@@ -60,7 +60,6 @@
     if (probing) return;
     probing = true;
     await checkOverlayServer(overlayUrl);
-    await probeObs();
     probing = false;
   }
 
@@ -220,7 +219,6 @@
 
     <div class="panel stack" data-search="ajustes-respaldo">
       <h2>Copias de seguridad</h2>
-      <p class="muted">Guardá tus alertas, comandos y ajustes en un archivo, o recuperalos después.</p>
 
       <div class="inline-row">
         <button type="button" class="btn btn-secondary" onclick={exportBackup}>
@@ -274,9 +272,9 @@
             </button>
           {/if}
         </div>
-        <p class="muted">
-          {updateNote || 'Los audios de voz se guardan temporales para responder más rápido.'}
-        </p>
+        {#if updateNote}
+          <p class="muted">{updateNote}</p>
+        {/if}
       </div>
 
       <div class="row-divider">
@@ -289,72 +287,35 @@
           data-search="ajustes-avanzado"
         >
           <span class="chev"><NavIcon name="chevronDown" size={16} /></span>
-          <span>Puerto y red</span>
+          <span>Avanzado</span>
         </button>
 
         {#if showAdvanced}
           <div class="advanced-box">
             <div class="two-cols">
               <label class="field">
-                <span class="muted">Puerto local de OBS</span>
+                <span class="muted">Puerto de las escenas</span>
                 <input class="input tabular" type="number" min="1024" max="65530" bind:value={draft.overlayPort} />
-                <span class="muted hint-xs">Solo cambialo si otro programa ya usa el 3877.</span>
+                <span class="muted hint-xs">Cambialo solo si las escenas de OBS no cargan.</span>
               </label>
-              <div class="field">
-                <span class="muted">Feed en vivo</span>
-                <span class="state-pill is-ready">Automático</span>
-                <span class="muted hint-xs">Kick elige el servidor al conectar; no hay nada que configurar.</span>
-              </div>
             </div>
 
-            <div class="diag">
-              <div class="diag-row">
-                <span class="muted">Servidor de widgets</span>
-                <span
-                  class="state-pill"
-                  class:is-ready={overlayHealth.server === 'ok'}
-                  class:is-warn={overlayHealth.server === 'error'}
-                  class:is-off={overlayHealth.server === 'checking'}
-                >
-                  {#if overlayHealth.server === 'ok'}
-                    Activo · {overlayHealth.serverLatency} ms
-                  {:else if overlayHealth.server === 'error'}
-                    Sin respuesta
-                  {:else}
-                    Comprobando…
-                  {/if}
-                </span>
-              </div>
-              <div class="diag-row">
-                <span class="muted">OBS</span>
-                <span
-                  class="state-pill"
-                  class:is-ready={overlayHealth.obs === 'ok'}
-                  class:is-off={overlayHealth.obs !== 'ok'}
-                >
-                  {#if overlayHealth.obs === 'ok'}
-                    Detectado
-                  {:else if overlayHealth.obs === 'error'}
-                    No detectado
-                  {:else if overlayHealth.obs === 'checking'}
-                    Comprobando…
-                  {:else}
-                    Sin comprobar
-                  {/if}
-                </span>
-              </div>
-              <div class="diag-actions">
+            <div class="diag-row">
+              <span class="muted">Escenas de OBS</span>
+              <span
+                class="state-pill"
+                class:is-ready={overlayHealth.server === 'ok'}
+                class:is-warn={overlayHealth.server === 'error'}
+                class:is-off={overlayHealth.server === 'checking'}
+              >
+                {overlayHealth.server === 'ok' ? 'Funcionando' : overlayHealth.server === 'error' ? 'No cargan' : 'Comprobando…'}
+              </span>
+              {#if overlayHealth.server === 'error'}
                 <button type="button" class="btn btn-secondary btn-sm" disabled={probing} onclick={runDiagnostics}>
                   {probing ? 'Comprobando…' : 'Probar de nuevo'}
                 </button>
-                <span class="muted hint-xs">Puerto {draft.overlayPort}</span>
-              </div>
-              <p class="muted hint-xs">
-                Si el servidor no responde, puede que el puerto esté ocupado por otro programa. OBS se detecta
-                solo si su WebSocket está activado (puerto 4455).
-              </p>
+              {/if}
             </div>
-
           </div>
         {/if}
       </div>
@@ -452,28 +413,11 @@
     margin: 0;
   }
 
-  .diag {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    padding: 12px;
-    border-radius: var(--radius-sm);
-    background-color: var(--bg-surface-low);
-    border: 1px solid var(--border-subtle);
-  }
-
   .diag-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-  }
-
-  .diag-actions {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
   }
 
   .btn-sm {

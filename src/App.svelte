@@ -1,10 +1,8 @@
 ﻿<script lang="ts">
   import { onMount, onDestroy } from 'svelte';
   import NavIcon, { type IconName } from './components/NavIcon.svelte';
-  import GuideDrawer from './components/GuideDrawer.svelte';
   import { api, subscribe } from './lib/api';
   import { clearLocalTts, playLocalTts, setLocalTtsMuted } from './lib/ttsPlayer';
-  import { guide } from './lib/guide.svelte';
   import { kickLogin, startKickLogin } from './lib/kickLogin.svelte';
   import { t } from './lib/i18n';
   import logoUrl from './assets/logo.png';
@@ -241,20 +239,6 @@
         alertsPaused: !snap.overlays.alertsPaused
       }
     });
-  }
-
-  function navigateTo(page: string): void {
-    const tabs: TabId[] = [
-      'live',
-      'alerts',
-      'tts',
-      'chatbot',
-      'overlays',
-      'settings'
-    ];
-    if (tabs.includes(page as TabId)) {
-      activeTab = page as TabId;
-    }
   }
 
   function statusLabel(state?: KickStatusSnapshot['state']): string {
@@ -536,14 +520,6 @@
         </button>
       {/if}
 
-      <button
-        type="button"
-        class="nav-item"
-        onclick={() => guide.show('canal')}
-      >
-        <span class="nav-icon"><NavIcon name="book" size={18} /></span>
-        <span>Guía</span>
-      </button>
 
       <button
         type="button"
@@ -664,7 +640,6 @@
   {/if}
 </div>
 
-<GuideDrawer onNavigate={navigateTo} />
 
 <style>
   .shell {
