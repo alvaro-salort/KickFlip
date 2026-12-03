@@ -1,6 +1,6 @@
 # Changelog
 
-## [Sin publicar]
+## [1.5.1] - 2026-12-03
 
 Objetivo: que conectar y usar KickFlip no necesite instrucciones.
 
