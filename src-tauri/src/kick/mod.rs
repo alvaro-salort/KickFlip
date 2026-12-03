@@ -381,42 +381,87 @@ impl KickClient {
             interval.tick().await;
             loop {
                 interval.tick().await;
-                if let Ok(fresh) = client_clone.fetch_channel_http(&slug_clone).await {
-                    let reported_followers = fresh.followers;
-                    let (snap, follower_grew, new_followers) = {
-                        let mut guard = client_clone.status.write().await;
-                        let previous_followers = guard.followers;
-                        let new_followers = if reported_followers == 0 && previous_followers > 0 {
-                            previous_followers
-                        } else {
-                            reported_followers
-                        };
-                        guard.is_live = fresh.is_live;
-                        guard.viewers = fresh.viewers;
-                        guard.followers = new_followers;
-                        guard.title = fresh.title;
-                        guard.category = fresh.category;
-                        guard.started_at = fresh.started_at;
-                        (
-                            guard.clone(),
-                            follower_grew(previous_followers, reported_followers),
-                            new_followers,
-                        )
+                // El estado del directo sale de la API oficial cuando hay cuenta
+                // conectada: no pasa por Cloudflare. El contador de seguidores
+                // solo está en la página pública, así que esa se sigue leyendo.
+                let (official, page) = tokio::join!(
+                    client_clone.fetch_live_official(&slug_clone),
+                    client_clone.fetch_channel_http(&slug_clone),
+                );
+                let page = page.ok();
+                if official.is_none() && page.is_none() {
+                    continue;
+                }
+                let live = official.or_else(|| {
+                    page.as_ref().map(|fresh| official::LiveInfo {
+                        is_live: fresh.is_live,
+                        viewers: fresh.viewers,
+                        title: fresh.title.clone(),
+                        category: fresh.category.clone(),
+                        started_at: fresh.started_at,
+                    })
+                });
+                let reported_followers = page.as_ref().map_or(0, |fresh| fresh.followers);
+                let (snap, follower_grew, new_followers) = {
+                    let mut guard = client_clone.status.write().await;
+                    let previous_followers = guard.followers;
+                    let new_followers = if reported_followers == 0 && previous_followers > 0 {
+                        previous_followers
+                    } else {
+                        reported_followers
                     };
-                    on_status_poll(snap);
-                    if follower_grew {
-                        // Kick ya no publica los follows en el feed en vivo. El conteo
-                        // del canal sigue siendo público: si sube entre dos sondeos,
-                        // disparamos la alerta con un nombre genérico.
-                        let event = polled_follow_event(&slug_clone, new_followers);
-                        let _ = event_tx_poll.send(event).await;
+                    if let Some(live) = live {
+                        guard.is_live = live.is_live;
+                        guard.viewers = live.viewers;
+                        guard.title = live.title;
+                        guard.category = live.category;
+                        guard.started_at = live.started_at;
                     }
+                    guard.followers = new_followers;
+                    (
+                        guard.clone(),
+                        follower_grew(previous_followers, reported_followers),
+                        new_followers,
+                    )
+                };
+                on_status_poll(snap);
+                if follower_grew {
+                    // Kick ya no publica los follows en el feed en vivo. El conteo
+                    // del canal sigue siendo público: si sube entre dos sondeos,
+                    // disparamos la alerta con un nombre genérico.
+                    let event = polled_follow_event(&slug_clone, new_followers);
+                    let _ = event_tx_poll.send(event).await;
                 }
             }
         });
         *self.poll_task.lock().await = Some(poll);
 
         Ok(self.status().await)
+    }
+
+    /// Estado del directo por la API oficial. `None` si no hay cuenta conectada
+    /// o si Kick no respondió: el sondeo cae a la página pública.
+    async fn fetch_live_official(&self, slug: &str) -> Option<official::LiveInfo> {
+        let tokens = oauth::load_tokens(&self.paths)?;
+        let broadcaster_id = match self.status.read().await.broadcaster_user_id {
+            0 if handles_match(&tokens.user_name, slug) => tokens.user_id,
+            id => id,
+        };
+        if broadcaster_id == 0 {
+            return None;
+        }
+        let token = oauth::valid_access_token(&self.paths).await.ok()?;
+        match official::live_info(&token, broadcaster_id).await {
+            Ok(info) => Some(info),
+            Err(AppError::KickAuth(_)) => {
+                let fresh = oauth::force_refresh(&self.paths, &token).await.ok()?;
+                official::live_info(&fresh, broadcaster_id).await.ok()
+            }
+            Err(err) => {
+                tracing::debug!(error = %err, "estado oficial no disponible; se usa la página pública");
+                None
+            }
+        }
     }
 
     async fn resolve_channel(&self, app: &AppHandle, slug: &str) -> AppResult<ResolvedChannel> {

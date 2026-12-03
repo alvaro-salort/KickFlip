@@ -130,6 +130,72 @@ pub async fn authorized_user(token: &str) -> AppResult<(u64, String)> {
     Ok((user_id, user_name))
 }
 
+/// Estado del directo según la API oficial. Va con token, así que no pasa por
+/// Cloudflare como `kick.com/api/v2`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveInfo {
+    pub is_live: bool,
+    pub viewers: u64,
+    pub title: String,
+    pub category: String,
+    pub started_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+pub async fn live_info(token: &str, broadcaster_user_id: u64) -> AppResult<LiveInfo> {
+    let resp = client()?
+        .get(format!("{API_BASE}/channels?broadcaster_user_id={broadcaster_user_id}"))
+        .bearer_auth(token)
+        .send()
+        .await?;
+    let status = resp.status();
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+        return Err(AppError::KickAuth(String::from(super::oauth::SESSION_EXPIRED_MSG)));
+    }
+    if !status.is_success() {
+        return Err(AppError::Kick(format!("estado del directo no disponible ({status})")));
+    }
+    let body: serde_json::Value = resp.json().await?;
+    parse_live_info(&body)
+        .ok_or_else(|| AppError::Kick(String::from("Kick no devolvió el estado del canal")))
+}
+
+fn parse_live_info(body: &serde_json::Value) -> Option<LiveInfo> {
+    use serde_json::Value;
+    let channel = body.get("data")?.as_array()?.first()?;
+    let stream = channel.get("stream").filter(|value| !value.is_null());
+    let is_live = stream
+        .and_then(|s| s.get("is_live"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let viewers = if is_live {
+        stream
+            .and_then(|s| s.get("viewer_count"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    let text = |value: Option<&Value>| value.and_then(Value::as_str).unwrap_or("").trim().to_string();
+    let started_at = if is_live {
+        stream
+            .and_then(|s| s.get("start_time"))
+            .and_then(Value::as_str)
+            .and_then(|raw| chrono::DateTime::parse_from_rfc3339(raw).ok())
+            .map(|dt| dt.with_timezone(&chrono::Utc))
+            // Kick manda "0001-01-01T00:00:00Z" cuando no sabe.
+            .filter(|dt| chrono::Datelike::year(dt) > 2000)
+    } else {
+        None
+    };
+    Some(LiveInfo {
+        is_live,
+        viewers,
+        title: text(channel.get("stream_title")),
+        category: text(channel.get("category").and_then(|c| c.get("name"))),
+        started_at,
+    })
+}
+
 /// Slug del canal de la cuenta autorizada. Con esto el login alcanza para
 /// conectar: el streamer no tiene que escribir el nombre del canal.
 pub async fn channel_slug_for(token: &str, broadcaster_user_id: u64) -> AppResult<String> {
@@ -183,6 +249,33 @@ mod tests {
         assert_eq!(parse_channel_slug(&body).as_deref(), Some("tomas-kj4"));
         assert_eq!(parse_channel_slug(&json!({ "data": [] })), None);
         assert_eq!(parse_channel_slug(&json!({ "data": [{ "slug": " " }] })), None);
+    }
+
+    #[test]
+    fn live_info_reads_the_public_channel() {
+        let body = json!({ "data": [{
+            "broadcaster_user_id": 7,
+            "slug": "tomas-kj4",
+            "stream_title": "Rankeds",
+            "category": { "id": 1, "name": "Just Chatting" },
+            "stream": { "is_live": true, "viewer_count": 120, "start_time": "2026-12-03T15:00:00Z" }
+        }]});
+        let info = parse_live_info(&body).expect("info");
+        assert!(info.is_live);
+        assert_eq!(info.viewers, 120);
+        assert_eq!(info.title, "Rankeds");
+        assert_eq!(info.category, "Just Chatting");
+        assert!(info.started_at.is_some());
+
+        let offline = json!({ "data": [{
+            "stream_title": "",
+            "stream": { "is_live": false, "viewer_count": 3, "start_time": "0001-01-01T00:00:00Z" }
+        }]});
+        let info = parse_live_info(&offline).expect("info");
+        assert!(!info.is_live);
+        assert_eq!(info.viewers, 0);
+        assert_eq!(info.started_at, None);
+        assert_eq!(parse_live_info(&json!({ "data": [] })), None);
     }
 
     #[test]
