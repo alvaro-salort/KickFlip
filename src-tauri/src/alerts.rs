@@ -33,6 +33,13 @@ pub struct AlertMatcher {
     order: VecDeque<String>,
 }
 
+/// Resultado de evaluar un evento: o hay alerta, o queda el motivo por el que
+/// no se mostró (para el panel de actividad).
+pub struct AlertMatch {
+    pub alert: Option<TriggeredAlert>,
+    pub skip_reason: Option<String>,
+}
+
 impl Default for AlertMatcher {
     fn default() -> Self {
         Self::new()
@@ -54,12 +61,31 @@ impl AlertMatcher {
         overlay_port: u16,
         overlay_token: &str,
     ) -> Option<TriggeredAlert> {
+        self.match_with_reason(rules, event, overlay_port, overlay_token)
+            .alert
+    }
+
+    pub fn match_with_reason(
+        &mut self,
+        rules: &[AlertRule],
+        event: &KickEvent,
+        overlay_port: u16,
+        overlay_token: &str,
+    ) -> AlertMatch {
         let now = Instant::now();
-        let rule = select_rule(rules, event, &self.cooldowns, now)?;
+        let Some(rule) = select_rule(rules, event, &self.cooldowns, now) else {
+            return AlertMatch {
+                alert: None,
+                skip_reason: Some(explain_no_match(rules, event, &self.cooldowns, now)),
+            };
+        };
         if !event.test {
             self.mark_played(rule, event, now);
         }
-        Some(build_triggered_alert(rule, event, overlay_port, overlay_token))
+        AlertMatch {
+            alert: Some(build_triggered_alert(rule, event, overlay_port, overlay_token)),
+            skip_reason: None,
+        }
     }
 
     fn mark_played(&mut self, rule: &AlertRule, event: &KickEvent, now: Instant) {
@@ -129,6 +155,66 @@ fn is_eligible(
         Some(last) => now.duration_since(*last) >= Duration::from_secs(rule.cooldown_seconds),
         None => true,
     }
+}
+
+fn event_label(kind: EventKind) -> &'static str {
+    match kind {
+        EventKind::Chat => "chat",
+        EventKind::Follow => "follow",
+        EventKind::Sub => "suscripción",
+        EventKind::GiftSub => "subs regaladas",
+        EventKind::Kicks => "Kicks",
+        EventKind::Raid => "raid",
+        EventKind::Reward => "canje",
+        EventKind::Poll => "encuesta",
+        EventKind::MessageDeleted => "mensaje borrado",
+        EventKind::ModAction => "acción de moderación",
+        EventKind::StreamStatus => "estado del stream",
+    }
+}
+
+fn explain_no_match(
+    rules: &[AlertRule],
+    event: &KickEvent,
+    cooldowns: &HashMap<String, Instant>,
+    now: Instant,
+) -> String {
+    let label = event_label(event.kind);
+    let same: Vec<&AlertRule> = rules
+        .iter()
+        .filter(|rule| rule.event_kind == event.kind)
+        .collect();
+    if same.is_empty() {
+        return format!("No hay una regla creada para {label}");
+    }
+    let enabled: Vec<&AlertRule> = same.into_iter().filter(|rule| rule.enabled).collect();
+    if enabled.is_empty() {
+        return format!("La regla de {label} está desactivada");
+    }
+    if matches!(
+        event.kind,
+        EventKind::Kicks | EventKind::GiftSub | EventKind::Raid
+    ) && enabled.iter().all(|rule| event.amount < rule.min_amount)
+    {
+        return format!("El evento de {label} no llega al mínimo configurado");
+    }
+    if event.kind == EventKind::Reward
+        && enabled
+            .iter()
+            .all(|rule| !reward_matches(&rule.reward_match, &event.reward_title, &event.reward_id))
+    {
+        return String::from("El canje no coincide con ninguna regla");
+    }
+    if enabled.iter().any(|rule| {
+        rule.cooldown_seconds > 0
+            && !event.test
+            && cooldowns
+                .get(&cooldown_key(rule, event))
+                .is_some_and(|last| now.duration_since(*last) < Duration::from_secs(rule.cooldown_seconds))
+    }) {
+        return String::from("En espera por el cooldown de la regla");
+    }
+    format!("Ninguna regla de {label} aplica a este evento")
 }
 
 fn specificity(rule: &AlertRule) -> u64 {
@@ -364,6 +450,55 @@ mod tests {
         let mut matcher = AlertMatcher::new();
         assert!(matcher.match_and_build(&rules, &event, 3877, "t").is_some());
         assert!(matcher.match_and_build(&rules, &event, 3877, "t").is_none());
+    }
+
+    #[test]
+    fn skip_reason_explains_disabled_amount_and_cooldown() {
+        let disabled = AlertRule {
+            id: String::from("follow"),
+            event_kind: EventKind::Follow,
+            enabled: false,
+            ..Default::default()
+        };
+        let event = KickEvent {
+            kind: EventKind::Follow,
+            user: ChatUser {
+                username: String::from("ana"),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut matcher = AlertMatcher::new();
+        let skipped = matcher.match_with_reason(&[disabled], &event, 3877, "t");
+        assert!(skipped.alert.is_none());
+        assert!(skipped.skip_reason.unwrap().contains("desactivada"));
+
+        let kicks = KickEvent {
+            kind: EventKind::Kicks,
+            amount: 10,
+            ..Default::default()
+        };
+        let below = AlertRule {
+            id: String::from("kicks"),
+            event_kind: EventKind::Kicks,
+            min_amount: 500,
+            ..Default::default()
+        };
+        let skipped = matcher.match_with_reason(&[below], &kicks, 3877, "t");
+        assert!(skipped.skip_reason.unwrap().contains("mínimo"));
+
+        let follow = AlertRule {
+            id: String::from("follow"),
+            event_kind: EventKind::Follow,
+            cooldown_seconds: 60,
+            ..Default::default()
+        };
+        assert!(matcher
+            .match_with_reason(std::slice::from_ref(&follow), &event, 3877, "t")
+            .alert
+            .is_some());
+        let skipped = matcher.match_with_reason(&[follow], &event, 3877, "t");
+        assert!(skipped.skip_reason.unwrap().contains("cooldown"));
     }
 
     #[test]

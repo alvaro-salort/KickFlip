@@ -270,6 +270,7 @@
         {automod.enabled ? 'Activa' : 'Apagada'}
       </span>
     </div>
+    <p class="field-hint">Si la apagás, los filtros no actúan; el chat sigue conectado.</p>
 
     <label class="exempt-field">
       <span class="muted no-wrap">Ignorar a</span>
@@ -278,6 +279,7 @@
         <option value="vip">VIPs</option>
         <option value="subscriber">Suscriptores</option>
       </select>
+      <span class="field-hint">Este rol nunca es moderado automáticamente.</span>
     </label>
   </div>
 
@@ -452,18 +454,22 @@
             <label class="field">
               <span class="muted">Mínimo de letras (mayúsculas)</span>
               <input class="input tabular" type="number" min="4" bind:value={automod.capsMinLength} />
+              <span class="field-hint">No revisa mayúsculas en mensajes más cortos.</span>
             </label>
             <label class="field">
               <span class="muted">% máximo de mayúsculas</span>
               <input class="input tabular" type="number" min="40" max="100" bind:value={automod.capsMaxPercent} />
+              <span class="field-hint">Si supera este porcentaje, se considera grito.</span>
             </label>
             <label class="field">
               <span class="muted">Letras repetidas máx.</span>
               <input class="input tabular" type="number" min="4" bind:value={automod.maxRepeatedChars} />
+              <span class="field-hint">Cuantas más, más permisivo con «holaaaa».</span>
             </label>
             <label class="field">
               <span class="muted">Símbolos máximos</span>
               <input class="input tabular" type="number" min="5" bind:value={automod.maxSymbols} />
+              <span class="field-hint">Corta la lluvia de signos y emojis.</span>
             </label>
           </div>
         </div>

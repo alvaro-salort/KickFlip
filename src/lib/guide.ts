@@ -9,6 +9,12 @@ export type GuideId =
   | 'musica'
   | 'ajustes';
 
+export interface GuideImage {
+  src: string;
+  alt: string;
+  caption: string;
+}
+
 export interface GuideSection {
   id: GuideId;
   title: string;
@@ -16,6 +22,7 @@ export interface GuideSection {
   steps: string[];
   page: string;
   keywords: string;
+  images?: GuideImage[];
 }
 
 export const GUIDE: GuideSection[] = [
@@ -104,10 +111,29 @@ export const GUIDE: GuideSection[] = [
       'Elegí un widget de la lista y mirá la vista previa.',
       'Tocá “Copiar para OBS”.',
       'En OBS agregá una fuente con el +, elegí Navegador y pegá el link.',
-      'Usá el tamaño que muestra la etiqueta OBS del widget.',
+      'Usá «Copiar ancho» y «Copiar alto» para poner exactamente el tamaño recomendado.',
+      'Dejá activado «Controlar audio via OBS» en las propiedades de la fuente.',
+      'Si tenés la misma fuente en dos escenas, activá «Apagar fuente cuando no esté visible».',
     ],
     page: 'overlays',
-    keywords: 'widgets obs overlay alertas chat metas etiquetas cancion brb navegador'
+    keywords: 'widgets obs overlay alertas chat metas etiquetas cancion brb navegador tamano audio duplicado',
+    images: [
+      {
+        src: '/guides/obs-add-source.svg',
+        alt: 'Panel de fuentes de OBS con el botón + y la opción Navegador',
+        caption: 'En Fuentes, tocá + y elegí Navegador.'
+      },
+      {
+        src: '/guides/obs-browser-source.svg',
+        alt: 'Diálogo de propiedades de una fuente de navegador con URL, ancho y alto',
+        caption: 'Pegá la URL y usá el ancho y alto recomendados del widget.'
+      },
+      {
+        src: '/guides/obs-audio.svg',
+        alt: 'Mezclador de audio de OBS con una fuente duplicada marcada',
+        caption: 'Una sola fuente por overlay evita el audio duplicado.'
+      }
+    ]
   },
   {
     id: 'musica',

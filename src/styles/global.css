@@ -462,6 +462,14 @@ a:focus-visible {
   gap: 12px;
 }
 
+.field-hint {
+  display: block;
+  margin-top: 2px;
+  font-size: 0.72rem;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
 .subtle-link {
   display: inline-flex;
   align-items: center;

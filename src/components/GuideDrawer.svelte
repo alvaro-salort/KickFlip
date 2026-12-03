@@ -150,6 +150,16 @@
           <section class="guide-detail">
             <h3>{activeSection.title}</h3>
             <p class="muted">{activeSection.summary}</p>
+            {#if activeSection.images?.length}
+              <div class="guide-images">
+                {#each activeSection.images as image (image.src)}
+                  <figure>
+                    <img src={image.src} alt={image.alt} loading="lazy" />
+                    <figcaption>{image.caption}</figcaption>
+                  </figure>
+                {/each}
+              </div>
+            {/if}
             <ol>
               {#each activeSection.steps as step (step)}
                 <li>{step}</li>
@@ -315,6 +325,34 @@
   .guide-detail .btn {
     align-self: flex-start;
     margin-top: 4px;
+  }
+
+  .guide-images {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 4px 0 8px;
+  }
+
+  .guide-images figure {
+    margin: 0;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    overflow: hidden;
+    background-color: var(--bg-asphalt);
+  }
+
+  .guide-images img {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+
+  .guide-images figcaption {
+    padding: 6px 8px;
+    font-size: 0.7rem;
+    line-height: 1.4;
+    color: var(--text-muted);
   }
 
   .guide-foot {

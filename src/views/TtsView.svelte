@@ -218,6 +218,9 @@
             {tts.enabled ? 'Activa' : 'Apagada'}
           </span>
         </div>
+        <p class="field-hint">
+          Si lo apagás, el chat y las alertas no se leen. Los sonidos de alerta siguen funcionando.
+        </p>
 
         <label class="field" data-search="voz-voz">
           <span class="muted label-with-help">
@@ -233,6 +236,9 @@
             <option value="fishAudio">{t('tts.providerFish')}</option>
             <option value="webSpeech">{t('tts.providerWebSpeech')}</option>
           </select>
+          <span class="field-hint">
+            Edge es la opción más estable y no pide cuenta. Fish Audio permite clonar voces con tu clave.
+          </span>
         </label>
 
         {#if tts.provider === 'fishAudio'}
@@ -258,6 +264,9 @@
             {#if keyMessage}
               <span class="muted">{keyMessage}</span>
             {/if}
+            <span class="field-hint">
+              La clave se guarda solo en tu PC y se usa para pedir el audio a Fish Audio.
+            </span>
           </div>
         {/if}
 
@@ -269,22 +278,28 @@
             <option value="kicksMin">Solo desde cierta cantidad de Kicks</option>
             <option value="rewardMatch">Solo canjes de puntos</option>
           </select>
+          <span class="field-hint">
+            Elegí si querés leer todo el chat o limitarlo a un comando, a los que donaron Kicks o a un canje.
+          </span>
         </label>
 
         {#if tts.triggerMode === 'commandOnly'}
           <label class="field">
             <span class="muted">Comando</span>
             <input class="input" type="text" bind:value={tts.commandPrefix} />
+            <span class="field-hint">El mensaje debe empezar con este texto, por ejemplo «!tts hola».</span>
           </label>
         {:else if tts.triggerMode === 'kicksMin'}
           <label class="field">
             <span class="muted">Mínimo de Kicks</span>
             <input class="input tabular" type="number" min="1" bind:value={tts.minKicks} />
+            <span class="field-hint">Solo se leen los mensajes de quienes hayan enviado al menos esta cantidad.</span>
           </label>
         {:else if tts.triggerMode === 'rewardMatch'}
           <label class="field">
             <span class="muted">Nombre de la recompensa</span>
             <input class="input" type="text" bind:value={tts.rewardMatch} />
+            <span class="field-hint">Coincide con el nombre del canje; podés usar * como comodín.</span>
           </label>
         {/if}
 
@@ -359,24 +374,32 @@
                 </div>
 
                 <div class="two-cols">
-                  <label class="switch">
-                    <input type="checkbox" bind:checked={tts.readUsername} />
-                    <span>Decir quién lo escribió</span>
-                  </label>
-                  <label class="switch">
-                    <input type="checkbox" bind:checked={tts.antiSpam} />
-                    <span>Filtrar spam</span>
-                  </label>
+                  <div class="field">
+                    <label class="switch">
+                      <input type="checkbox" bind:checked={tts.readUsername} />
+                      <span>Decir quién lo escribió</span>
+                    </label>
+                    <span class="field-hint">Antes del mensaje dice el nombre de quien escribe.</span>
+                  </div>
+                  <div class="field">
+                    <label class="switch">
+                      <input type="checkbox" bind:checked={tts.antiSpam} />
+                      <span>Filtrar spam</span>
+                    </label>
+                    <span class="field-hint">Descarta URLs, mayúsculas excesivas y texto repetido.</span>
+                  </div>
                 </div>
 
                 <div class="two-cols">
                   <label class="field">
                     <span class="muted">Máximo de caracteres</span>
                     <input class="input tabular" type="number" min="20" max="500" bind:value={tts.maxChars} />
+                    <span class="field-hint">Los mensajes más largos se cortan para no atrasar la cola.</span>
                   </label>
                   <label class="field">
                     <span class="muted">Tamaño máximo de la cola</span>
                     <input class="input tabular" type="number" min="1" max="50" bind:value={tts.maxQueueSize} />
+                    <span class="field-hint">Cuántos mensajes pueden esperar turno antes de descartar los viejos.</span>
                   </label>
                 </div>
 
@@ -384,6 +407,7 @@
                   <label class="field">
                     <span class="muted">Longitud mínima (0 = todas)</span>
                     <input class="input tabular" type="number" min="0" max="500" bind:value={tts.minChars} />
+                    <span class="field-hint">Ignora mensajes más cortos que esto, por ejemplo «xd».</span>
                   </label>
                   <label class="field">
                     <span class="muted">No repetir durante (segundos)</span>
@@ -394,6 +418,7 @@
                       max="600"
                       bind:value={tts.repeatWindowSecs}
                     />
+                    <span class="field-hint">Si el mismo texto se repite dentro de esta ventana, se lee una sola vez.</span>
                   </label>
                 </div>
 
@@ -404,6 +429,7 @@
                     <option value="cue">Decir «emote»</option>
                     <option value="read">Leer su nombre</option>
                   </select>
+                  <span class="field-hint">Define qué hace la voz cuando el mensaje trae emotes o emojis.</span>
                 </label>
 
                 <p class="muted tts-headphones-hint">
@@ -531,6 +557,11 @@
 
   .switch-row {
     justify-content: flex-start;
+    flex-wrap: wrap;
+  }
+
+  .switch-row .switch {
+    flex-shrink: 0;
   }
 
   .switch-row .state-pill {
@@ -547,6 +578,12 @@
     grid-template-columns: 1fr 1fr;
     gap: 16px;
     align-items: stretch;
+  }
+
+  @media (max-width: 960px) {
+    .grid-two {
+      grid-template-columns: 1fr;
+    }
   }
 
   .grid-two > .panel {
@@ -626,6 +663,8 @@
     display: flex;
     align-items: stretch;
     gap: 6px;
+    /* Sin flex-shrink:0 la lista larga aplasta las filas hasta superponer el texto. */
+    flex: 0 0 auto;
     border-radius: var(--radius-sm);
     border: 1px solid var(--border-subtle);
     background-color: var(--bg-asphalt);
@@ -642,7 +681,7 @@
     min-width: 0;
     display: flex;
     justify-content: space-between;
-    align-items: center;
+    align-items: flex-start;
     gap: 10px;
     padding: 10px 12px;
     text-align: left;
@@ -650,12 +689,30 @@
   }
 
   .voice-text {
+    flex: 1;
     min-width: 0;
+  }
+
+  .voice-text strong {
+    display: block;
+  }
+
+  /* Las descripciones de Fish Audio traen varios párrafos: mostrar solo dos. */
+  .voice-text .muted {
+    display: -webkit-box;
+    line-clamp: 2;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    line-height: 1.4;
   }
 
   .voice-lang {
     flex-shrink: 0;
+    max-width: 38%;
     font-size: 0.75rem;
+    text-align: right;
+    overflow-wrap: anywhere;
   }
 
   .icon-btn {

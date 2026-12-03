@@ -296,6 +296,17 @@
     }
   }
 
+  async function copySize(size: string, part: 'width' | 'height'): Promise<void> {
+    const [width, height] = size.split(/[×x]/).map((value) => value.trim());
+    const value = part === 'width' ? width : height;
+    try {
+      await navigator.clipboard.writeText(value);
+      onNotify(`${part === 'width' ? 'Ancho' : 'Alto'} copiado: ${value}`);
+    } catch (err) {
+      onNotify(String(err), 'error');
+    }
+  }
+
   async function openExternal(url: string): Promise<void> {
     try {
       await openUrl(url);
@@ -402,6 +413,30 @@
           </button>
         </div>
       </div>
+      <div class="size-copy-row">
+        <p class="field-hint">
+          En OBS, creá una fuente de <strong>Navegador</strong> y usá exactamente
+          {activeWidget.obsSize} px.
+        </p>
+        <div class="inline-row size-copy-actions">
+          <button
+            type="button"
+            class="btn btn-ghost btn-sm"
+            title="Copiar ancho recomendado"
+            onclick={() => copySize(activeWidget.obsSize, 'width')}
+          >
+            Copiar ancho
+          </button>
+          <button
+            type="button"
+            class="btn btn-ghost btn-sm"
+            title="Copiar alto recomendado"
+            onclick={() => copySize(activeWidget.obsSize, 'height')}
+          >
+            Copiar alto
+          </button>
+        </div>
+      </div>
 
       <div class="server-line" class:is-ok={previewState === 'ok'} class:is-error={previewState === 'error'}>
         <span class="server-dot" class:is-ok={previewState === 'ok'} class:is-error={previewState === 'error'}></span>
@@ -489,10 +524,12 @@
                 <option value="minimal">Minimal Oscuro</option>
                 <option value="compact">Texto flotante</option>
               </select>
+              <span class="field-hint">Cambia el fondo y el estilo de los mensajes en el overlay.</span>
             </label>
             <label class="field">
               <span class="muted">Tamaño texto (px)</span>
               <input class="input tabular" type="number" min="12" max="28" bind:value={overlays.chatFontSize} />
+              <span class="field-hint">Si el chat se ve chico en OBS, subilo de a 2 px.</span>
             </label>
           </div>
         {:else if selectedId === 'goals'}
@@ -504,15 +541,18 @@
                 <option value="subs">Subs</option>
                 <option value="kicks">Kicks</option>
               </select>
+              <span class="field-hint">Qué contador muestra esta fuente de OBS.</span>
             </label>
             {#if overlays.goals[selectedGoal]}
               <label class="field">
                 <span class="muted">Título</span>
                 <input class="input" type="text" bind:value={overlays.goals[selectedGoal].title} />
+                <span class="field-hint">Texto que aparece arriba de la barra.</span>
               </label>
               <label class="field">
                 <span class="muted">Objetivo</span>
                 <input class="input tabular" type="number" min="1" bind:value={overlays.goals[selectedGoal].target} />
+                <span class="field-hint">La barra se llena al llegar a este número.</span>
               </label>
             {/if}
           </div>
@@ -527,10 +567,14 @@
               <option value="viewers">Viewers</option>
               <option value="now_playing">Canción actual</option>
             </select>
+            <span class="field-hint">Cada etiqueta es una fuente de OBS distinta; copiá la URL después de elegir.</span>
           </label>
         {:else if selectedId === 'alerts'}
           <div class="alerts-link-row">
-            <p class="muted">Los sonidos, textos y reglas de este widget se editan en Alertas.</p>
+            <p class="muted">
+              «Alertas» decide qué eventos se muestran y con qué sonido; este widget es solo la
+              fuente de OBS que los dibuja. Es la misma alerta, no hace falta agregar otra fuente.
+            </p>
             <button type="button" class="btn btn-secondary" onclick={() => onNavigate('alerts')}>
               Ir a Alertas
             </button>
@@ -539,6 +583,7 @@
           <div class="brb-controls">
             <div class="brb-section">
               <span class="muted">Escena rápida</span>
+              <span class="field-hint">Rellena el título y el subtítulo con un preset; después podés editarlos.</span>
               <div class="preset-row">
                 {#each BRB_PRESETS as preset (preset.label)}
                   <button
@@ -563,6 +608,7 @@
                   <label class="field">
                     <span class="muted">Título principal</span>
                     <input class="input" type="text" maxlength="60" bind:value={overlays.brb.title} />
+                    <span class="field-hint">Lo que se lee grande sobre el loop animado.</span>
                   </label>
                   <label class="field">
                     <span class="muted">Subtítulo opcional</span>
@@ -573,6 +619,7 @@
                       placeholder="Dejalo vacío para ocultarlo"
                       bind:value={overlays.brb.subtitle}
                     />
+                    <span class="field-hint">Una línea extra, por ejemplo «Volvemos en unos minutos».</span>
                   </label>
                 </div>
               {/if}
@@ -616,6 +663,7 @@
                 <input type="checkbox" bind:checked={overlays.brb.countdownEnabled} />
                 <span>Mostrar cuenta regresiva</span>
               </label>
+              <span class="field-hint">Se calcula con la hora de tu PC; Reiniciar la pone en marcha.</span>
 
               {#if overlays.brb.countdownEnabled}
                 <div class="countdown-row">
@@ -883,6 +931,19 @@
     display: flex;
     align-items: center;
     gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .size-copy-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .size-copy-actions {
+    flex-shrink: 0;
   }
 
   .size-badge {

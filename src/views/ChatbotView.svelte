@@ -221,6 +221,9 @@
       </button>
     </div>
   </div>
+  <p class="field-hint">
+    Si lo apagás, los comandos y los anuncios automáticos dejan de responder, pero el chat sigue conectado.
+  </p>
 
   {#if tab === 'commands'}
     <div class="panel" data-search="chatbot-comandos">
@@ -324,18 +327,22 @@
                         <option value="vip">VIPs</option>
                         <option value="moderator">Mods</option>
                       </select>
+                      <span class="field-hint">Rol mínimo para que el bot responda.</span>
                     </label>
                     <label class="field">
                       <span class="muted">Esperar entre usos (seg)</span>
                       <input class="input tabular" type="number" min="0" bind:value={cmd.globalCooldownSecs} />
+                      <span class="field-hint">Pausa para todo el chat. 0 = sin pausa.</span>
                     </label>
                     <label class="field">
                       <span class="muted">Esperar por usuario (seg)</span>
                       <input class="input tabular" type="number" min="0" bind:value={cmd.userCooldownSecs} />
+                      <span class="field-hint">Pausa para la misma persona.</span>
                     </label>
                     <label class="field">
                       <span class="muted">Veces usado</span>
                       <input class="input tabular" type="number" min="0" bind:value={cmd.counter} />
+                      <span class="field-hint">Se puede usar con la variable $(count).</span>
                     </label>
                   </div>
                   <label class="field" style="margin-top: 10px;">
@@ -347,6 +354,7 @@
                       placeholder="!saludo, !hi"
                       oninput={(e) => setAliases(cmd, e.currentTarget.value)}
                     />
+                    <span class="field-hint">Cada alias responde igual que el comando principal.</span>
                   </label>
                 </div>
               {/if}
@@ -455,10 +463,12 @@
                     <label class="field">
                       <span class="muted">Cada cuántos minutos</span>
                       <input class="input tabular" type="number" min="1" bind:value={timer.intervalMinutes} />
+                      <span class="field-hint">El primer envío espera este intervalo desde que conectás.</span>
                     </label>
                     <label class="field">
                       <span class="muted">Mensajes mínimos antes de enviar</span>
                       <input class="input tabular" type="number" min="0" bind:value={timer.minChatLines} />
+                      <span class="field-hint">No anuncia si el chat está quieto. 0 = enviar siempre.</span>
                     </label>
                   </div>
                 </div>

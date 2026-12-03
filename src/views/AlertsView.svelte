@@ -352,10 +352,12 @@
             <input type="checkbox" bind:checked={selectedRule.enabled} />
             <span>Regla activa</span>
           </label>
+          <p class="field-hint field-full">Si la desactivás, el evento sigue llegando pero no se muestra esta alerta.</p>
 
           <label class="field">
             <span class="muted">Nombre</span>
             <input class="input" type="text" bind:value={selectedRule.name} />
+            <span class="field-hint">Solo sirve para reconocer la regla en esta lista.</span>
           </label>
 
           <label class="field">
@@ -368,6 +370,9 @@
               <option value="raid">Raid / Host</option>
               <option value="reward">Canje de Puntos</option>
             </select>
+            <span class="field-hint">
+              El evento de Kick que dispara esta alerta.
+            </span>
             {#if selectedRule.eventKind === 'follow'}
               <span class="muted hint-xs">Kick ya no envía el nombre; la alerta usa «Nuevo seguidor».</span>
             {/if}
@@ -377,6 +382,7 @@
             <label class="field field-full">
               <span class="muted">Nombre del canje (* = todos)</span>
               <input class="input" type="text" bind:value={selectedRule.rewardMatch} placeholder="*" />
+              <span class="field-hint">Escribí el nombre exacto del canje o * para cualquier recompensa.</span>
             </label>
           {/if}
 
@@ -398,6 +404,7 @@
                 {t('alerts.uploadAudio')}
               </button>
             </div>
+            <span class="field-hint">Se reproduce al aparecer la alerta; si la alerta habla, el sonido se silencia.</span>
           </div>
 
           <label class="field" data-search="alertas-volumen">
@@ -410,6 +417,7 @@
               bind:value={selectedRule.volume}
               style={`--pct: ${Math.round(selectedRule.volume * 100)}%`}
             />
+            <span class="field-hint">Solo afecta a esta alerta, no al volumen general del TTS.</span>
           </label>
 
           <div class="field" data-search="alertas-texto">
@@ -427,6 +435,9 @@
               bind:value={selectedRule.titleTemplate}
               placeholder="{'{user}'}"
             />
+            <span class="field-hint">
+              Texto grande de la alerta. Las variables como {'{user}'} o {'{amount}'} se completan solas.
+            </span>
           </div>
 
           <div class="field">
@@ -437,12 +448,14 @@
                 {t('alerts.uploadMedia')}
               </button>
             </div>
+            <span class="field-hint">Si lo dejás vacío, se usa solo el texto y el sonido.</span>
           </div>
 
           <label class="switch field-full">
             <input type="checkbox" bind:checked={selectedRule.speakTts} />
             <span>Leer esta alerta con voz TTS</span>
           </label>
+          <p class="field-hint field-full">Cuando está activo, la alerta se lee y su sonido no suena para no duplicar audio.</p>
 
           {#if !uiMode.simple}
             <div class="field-full">
@@ -469,6 +482,7 @@
                     <label class="field">
                       <span class="muted">Mínimo para que suene</span>
                       <input class="input tabular" type="number" min="0" bind:value={selectedRule.minAmount} />
+                      <span class="field-hint">Kicks, subs o viewers mínimos. 0 = cualquier cantidad.</span>
                     </label>
 
                     <label class="field">
@@ -478,11 +492,13 @@
                         <option value="popSticker">Aparecer</option>
                         <option value="glitchFlip">Girar</option>
                       </select>
+                      <span class="field-hint">Cómo entra la tarjeta en pantalla.</span>
                     </label>
 
                     <label class="field">
                       <span class="muted">Color de acento</span>
                       <input class="input color-input" type="color" bind:value={selectedRule.accentColor} />
+                      <span class="field-hint">Se usa en el brillo, el borde y el texto de esta alerta.</span>
                     </label>
 
                     <label class="field">
@@ -498,11 +514,13 @@
                           selectedRule.durationMs = Math.round(Number(e.currentTarget.value) * 1000);
                         }}
                       />
+                      <span class="field-hint">Tiempo que queda visible antes de salir.</span>
                     </label>
 
                     <label class="field">
                       <span class="muted">Esperar entre usos (segundos)</span>
                       <input class="input tabular" type="number" min="0" max="3600" bind:value={selectedRule.cooldownSeconds} />
+                      <span class="field-hint">Evita que el mismo usuario dispare la alerta en ráfaga. 0 = sin espera.</span>
                     </label>
                   </div>
                 </div>

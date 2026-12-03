@@ -1,3 +1,4 @@
+pub mod activity;
 pub mod alerts;
 pub mod automod;
 pub mod chatbot;
@@ -9,6 +10,7 @@ pub mod music;
 pub mod overlay_server;
 pub mod tts;
 
+use activity::{ActivityEntry, ActivityLog};
 use alerts::{synthetic_test_event, AlertMatcher, TriggeredAlert};
 use automod::{AutoMod, ModLogEntry};
 use chatbot::{Chatbot, ChatbotContext, CommandAction};
@@ -56,6 +58,7 @@ pub struct AppRuntime {
     pub music: Arc<Mutex<MusicPlayer>>,
     pub yt_resolver: music::youtube::YoutubeResolver,
     pub labels: Arc<Mutex<LabelSnapshot>>,
+    pub activity: Arc<Mutex<ActivityLog>>,
     pub recent_events: Arc<Mutex<VecDeque<KickEvent>>>,
     pub event_tx: mpsc::Sender<KickEvent>,
 }
@@ -120,6 +123,7 @@ pub fn run() {
             trigger_quick_test_event,
             upload_local_asset,
             overlay_clients,
+            list_activity,
             list_tts_voices,
             validate_fish_key,
             test_tts_voice,
@@ -188,6 +192,7 @@ async fn init_runtime(app: &AppHandle) -> AppResult<AppRuntime> {
         music: Arc::new(Mutex::new(MusicPlayer::new())),
         yt_resolver: music::youtube::YoutubeResolver::new(),
         labels: Arc::new(Mutex::new(LabelSnapshot::default())),
+        activity: Arc::new(Mutex::new(ActivityLog::default())),
         recent_events: Arc::new(Mutex::new(VecDeque::new())),
         event_tx,
     };
@@ -404,14 +409,50 @@ async fn process_single_event(
 
     // Alert rules
     let mut alert_spoke_tts = false;
-    if !cfg.overlays.alerts_paused {
-        let triggered = {
-            let mut matcher = alerts.lock().await;
-            matcher.match_and_build(&cfg.alerts, &event, overlay_port, &overlay_token)
-        };
-        if let Some(alert) = triggered {
-            alert_spoke_tts = alert.tts_text.is_some();
-            emit_alert(app, overlay, tts, &cfg, alert).await;
+    let alertable = !matches!(
+        event.kind,
+        EventKind::Chat
+            | EventKind::MessageDeleted
+            | EventKind::ModAction
+            | EventKind::StreamStatus
+            | EventKind::Poll
+    );
+    if alertable {
+        if cfg.overlays.alerts_paused {
+            record_activity(
+                app,
+                "alerts",
+                format!("Alerta de {} omitida", event_kind_label(event.kind)),
+                String::from("Las alertas están pausadas en Widgets."),
+                "skipped",
+            )
+            .await;
+        } else {
+            let matched = {
+                let mut matcher = alerts.lock().await;
+                matcher.match_with_reason(&cfg.alerts, &event, overlay_port, &overlay_token)
+            };
+            if let Some(alert) = matched.alert {
+                alert_spoke_tts = alert.tts_text.is_some();
+                record_activity(
+                    app,
+                    "alerts",
+                    format!("Alerta de {}", event_kind_label(event.kind)),
+                    format!("{} · {}", alert.title, alert.subtitle),
+                    "shown",
+                )
+                .await;
+                emit_alert(app, overlay, tts, &cfg, alert).await;
+            } else if let Some(reason) = matched.skip_reason {
+                record_activity(
+                    app,
+                    "alerts",
+                    format!("Alerta de {} omitida", event_kind_label(event.kind)),
+                    reason,
+                    "skipped",
+                )
+                .await;
+            }
         }
     }
 
@@ -544,6 +585,34 @@ async fn process_single_event(
     }
 }
 
+fn event_kind_label(kind: EventKind) -> &'static str {
+    match kind {
+        EventKind::Chat => "chat",
+        EventKind::Follow => "follow",
+        EventKind::Sub => "suscripción",
+        EventKind::GiftSub => "subs regaladas",
+        EventKind::Kicks => "Kicks",
+        EventKind::Raid => "raid",
+        EventKind::Reward => "canje",
+        EventKind::Poll => "encuesta",
+        EventKind::MessageDeleted => "mensaje borrado",
+        EventKind::ModAction => "moderación",
+        EventKind::StreamStatus => "estado del stream",
+    }
+}
+
+async fn record_activity(
+    app: &AppHandle,
+    category: &str,
+    title: String,
+    detail: String,
+    outcome: &str,
+) {
+    let rt = app.state::<Arc<AppRuntime>>();
+    let entry = rt.activity.lock().await.push(category, title, detail, outcome);
+    let _ = app.emit("kickflip:activity", &entry);
+}
+
 async fn emit_alert(
     app: &AppHandle,
     overlay: &Arc<Mutex<OverlayServer>>,
@@ -562,7 +631,31 @@ async fn emit_alert(
                     .await
                     .is_some();
             }
+            if !tts_planned {
+                let reason = if tts.is_muted().await {
+                    "El TTS está muteado."
+                } else {
+                    "El texto quedó vacío después del filtro."
+                };
+                record_activity(
+                    app,
+                    "tts",
+                    String::from("Alerta sin voz"),
+                    reason.to_string(),
+                    "skipped",
+                )
+                .await;
+            }
         }
+    } else if alert.tts_text.is_some() {
+        record_activity(
+            app,
+            "tts",
+            String::from("Alerta sin voz"),
+            String::from("El TTS está apagado."),
+            "skipped",
+        )
+        .await;
     }
     let _ = app.emit("kickflip:alert", &alert);
     overlay.lock().await.broadcast_to(
@@ -746,7 +839,15 @@ fn spawn_tts_worker(app: AppHandle, rt: &AppRuntime) {
                     }
                     Err(err) => {
                         tracing::warn!(error = %err, "tts synthesis failed");
-                        let _ = app.emit("kickflip:tts-error", serde_json::json!({ "message": err }));
+                        let _ = app.emit("kickflip:tts-error", serde_json::json!({ "message": &err }));
+                        record_activity(
+                            &app,
+                            "tts",
+                            format!("No se pudo generar la voz de @{}", item.username),
+                            err.clone(),
+                            "error",
+                        )
+                        .await;
                         // Si la única salida posible es el overlay, se descarta:
                         // CEF no trae voces y el overlay se traba ~15s por ítem.
                         if !play_app {
@@ -1312,6 +1413,14 @@ async fn overlay_clients(state: State<'_, Arc<AppRuntime>>) -> Result<OverlayCli
 }
 
 #[tauri::command]
+async fn list_activity(
+    limit: Option<usize>,
+    state: State<'_, Arc<AppRuntime>>,
+) -> Result<Vec<ActivityEntry>, String> {
+    Ok(state.activity.lock().await.list(limit.unwrap_or(50)))
+}
+
+#[tauri::command]
 async fn list_tts_voices(
     provider: config::TtsProvider,
     api_key: String,
@@ -1668,6 +1777,11 @@ async fn install_update(
             "La versión portable no se auto-actualiza; bajá el nuevo zip desde Releases.",
         ));
     }
+    if state.kick.status().await.is_live {
+        return Err(String::from(
+            "Estás en vivo. Actualizá cuando termines el stream para no cortar la transmisión.",
+        ));
+    }
     use tauri_plugin_updater::UpdaterExt;
     let updater = app.updater().map_err(|e| format!("updater error: {e}"))?;
     let Some(update) = updater
@@ -1677,14 +1791,12 @@ async fn install_update(
     else {
         return Err(String::from("Ya tenés la última versión instalada."));
     };
+    let _ = state.config_store.flush_if_dirty().await;
+    // En Windows el plugin lanza el instalador en modo silencioso y cierra
+    // este proceso; el NSIS se encarga de reabrir la app al terminar.
     update
         .download_and_install(|_, _| {}, || {})
         .await
         .map_err(|e| format!("error instalando actualización: {e}"))?;
-
-    let _ = state.config_store.flush_if_dirty().await;
-    state.kick.disconnect().await;
-    state.kick.close_session_windows(&app).await;
-    state.overlay.lock().await.shutdown();
-    app.restart();
+    Ok(())
 }

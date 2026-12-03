@@ -1,5 +1,28 @@
 # Changelog
 
+## [1.4.0] - 2026-12-02
+
+### Agregado
+
+- **Panel «¿Por qué no funcionó?»** en Inicio: muestra si el servidor de widgets responde, cuántos overlays de chat y alertas hay conectados y un registro de actividad con las últimas alertas mostradas, omitidas y errores de TTS. Cada omisión incluye el motivo: regla inexistente, regla desactivada, mínimo no alcanzado, canje sin coincidencia, cooldown, TTS muteado o texto vacío.
+- **Descripciones debajo de cada ajuste** en Voz, Alertas, Widgets, Chatbot, Automod y Música. Explican qué hace el campo y qué efecto tiene cambiarlo.
+- **Onboarding con configuración real**: el nuevo paso «Elegí qué usar» permite activar Voz TTS, Alertas, Chatbot y Música. Al terminar, guarda esos cambios en la configuración; «Saltar» no toca nada.
+- **Guía de OBS con imágenes**: tres ilustraciones propias muestran el botón `+`, el diálogo de la fuente de Navegador y el mezclador con una fuente duplicada. Se ven desde Guía → Widgets para OBS.
+- **Copiar ancho y alto en Widgets**: además de «Copiar para OBS», cada widget tiene botones para copiar el ancho y el alto recomendados, con el tamaño exacto a la vista.
+- **Enlace de BRB en Inicio**: «Pantalla de espera / BRB» aparece junto a los demás enlaces de OBS. El widget BRB ya existía y sigue disponible en la lista.
+
+### Corregido
+
+- **Catálogo de voces**: las filas se aplastaban cuando la lista era larga y el texto se superponía. Ahora cada fila conserva su altura, la descripción se limita a dos líneas y el idioma no rompe el layout.
+- **Tooltips del menú lateral**: el globo de ayuda se recortaba contra el sidebar. Ahora se posiciona de forma fija, se limita al viewport y aparece arriba o abajo según el espacio disponible.
+- **Dependencias de fuentes**: el entorno de desarrollo fallaba con `@fontsource-variable/red-hat-display` porque faltaban los paquetes en `node_modules`. Se instalaron las fuentes declaradas en `package.json`.
+- **Alertas y Widgets**: se aclaró en la UI que Alertas configura los eventos y Widgets es solo la fuente de OBS que los dibuja. No son alertas duplicadas ni hace falta agregar otra fuente.
+
+### Cambiado
+
+- **Actualizaciones silenciosas**: el instalador pasa de modo pasivo a modo silencioso (`quiet`). No aparece el asistente NSIS y, al terminar, el instalador reabre KickFlip.
+- **Actualizar durante el stream**: la actualización se bloquea mientras el canal está en vivo, tanto en la UI como en el backend. El botón muestra «Actualizar al terminar» y no se corta la transmisión.
+
 ## [1.3.3] - 2026-12-02
 
 ### Corregido

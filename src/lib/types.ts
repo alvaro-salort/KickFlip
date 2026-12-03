@@ -149,6 +149,15 @@ export interface OverlayClients {
   alertsDuplicates: boolean;
 }
 
+export interface ActivityEntry {
+  id: number;
+  at: number;
+  category: string;
+  title: string;
+  detail: string;
+  outcome: 'shown' | 'skipped' | 'info' | 'error' | string;
+}
+
 export interface ChatCommand {
   id: string;
   trigger: string;

@@ -1,13 +1,15 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import NavIcon from '../components/NavIcon.svelte';
-  import { api } from '../lib/api';
+  import { api, subscribe } from '../lib/api';
   import { checklist } from '../lib/checklist.svelte';
   import type {
+    ActivityEntry,
     AppConfig,
     KickStatusSnapshot,
     LabelSnapshot,
-    MusicSnapshot
+    MusicSnapshot,
+    OverlayClients
   } from '../lib/types';
 
   export type NavTarget =
@@ -34,12 +36,46 @@
   let { config, status, labels, music, overlayBaseUrl, onNavigate, onNotify }: Props = $props();
   let testing = $state(false);
   let testTimer: ReturnType<typeof setTimeout> | null = null;
+  let activity = $state<ActivityEntry[]>([]);
+  let overlayClients = $state<OverlayClients | null>(null);
+  let serverOk = $state<boolean | null>(null);
+  let showAllActivity = $state(false);
+  let unsubscribeActivity: (() => void) | null = null;
+
+  async function refreshDiagnostics(): Promise<void> {
+    try {
+      const [entries, clients] = await Promise.all([
+        api.listActivity(30),
+        api.overlayClients()
+      ]);
+      activity = entries;
+      overlayClients = clients;
+    } catch {
+      // El panel es informativo: si falla, no rompe la home.
+    }
+    try {
+      const res = await fetch(`${overlayBaseUrl}/health`);
+      serverOk = res.ok;
+    } catch {
+      serverOk = false;
+    }
+  }
+
+  onMount(() => {
+    void refreshDiagnostics();
+    void subscribe('kickflip:activity', (payload) => {
+      activity = [payload as ActivityEntry, ...activity].slice(0, 30);
+    }).then((unsub) => {
+      unsubscribeActivity = unsub;
+    });
+  });
 
   onDestroy(() => {
     if (testTimer) {
       clearTimeout(testTimer);
       testTimer = null;
     }
+    unsubscribeActivity?.();
   });
 
   const tok = $derived(encodeURIComponent(config.overlayToken));
@@ -55,6 +91,21 @@
   const voiceReady = $derived(config.tts.enabled);
   const alertsReady = $derived(!config.overlays.alertsPaused && activeAlertsCount > 0);
   const musicReady = $derived(config.music.smtcEnabled || config.music.requestsEnabled);
+  const visibleActivity = $derived(showAllActivity ? activity : activity.slice(0, 6));
+  const alertsClients = $derived(overlayClients?.counts.alerts ?? 0);
+  const chatClients = $derived(overlayClients?.counts.chat ?? 0);
+  const hasOverlayIssue = $derived(
+    serverOk === false || alertsClients > 1 || (overlayClients?.alertsDuplicates ?? false)
+  );
+
+  function relativeTime(at: number): string {
+    const seconds = Math.max(0, Math.round((Date.now() - at) / 1000));
+    if (seconds < 5) return 'ahora';
+    if (seconds < 60) return `hace ${seconds} s`;
+    const minutes = Math.round(seconds / 60);
+    if (minutes < 60) return `hace ${minutes} min`;
+    return `hace ${Math.round(minutes / 60)} h`;
+  }
 
   const steps = $derived([
     {
@@ -105,6 +156,11 @@
       title: 'Canción actual OBS',
       display: `${overlayBaseUrl.replace('http://', '')}/nowplaying`,
       url: `${overlayBaseUrl}/nowplaying?token=${tok}`
+    },
+    {
+      title: 'Pantalla de espera / BRB',
+      display: `${overlayBaseUrl.replace('http://', '')}/brb`,
+      url: `${overlayBaseUrl}/brb?token=${tok}`
     }
   ]);
 
@@ -402,6 +458,80 @@
           {/each}
         </div>
       </section>
+
+      <section class="stack-block" data-search="home-diagnostico">
+        <div class="block-head">
+          <h2>¿Por qué no funcionó?</h2>
+          <button type="button" class="link-btn" onclick={() => void refreshDiagnostics()}>
+            Actualizar
+          </button>
+        </div>
+
+        <div class="diag-card">
+          <div class="diag-line">
+            <span class="muted">Servidor de widgets</span>
+            <span
+              class="state-pill"
+              class:is-ready={serverOk === true}
+              class:is-warn={serverOk === false}
+              class:is-off={serverOk === null}
+            >
+              {serverOk === true ? 'Activo' : serverOk === false ? 'Sin respuesta' : 'Comprobando…'}
+            </span>
+          </div>
+          <div class="diag-line">
+            <span class="muted">Overlays conectados</span>
+            <span class="diag-counts tabular">
+              {chatClients} chat · {alertsClients} alertas
+            </span>
+          </div>
+
+          {#if alertsClients > 1 || overlayClients?.alertsDuplicates}
+            <p class="diag-warn">
+              Hay más de una fuente de alertas conectada. En OBS dejá una sola y activá
+              «Apagar fuente cuando no esté visible» para evitar audio duplicado.
+            </p>
+          {/if}
+          {#if serverOk === false}
+            <p class="diag-warn">
+              El servidor local no responde. Revisá el puerto en Ajustes o si otro programa lo ocupa.
+            </p>
+          {/if}
+          {#if !hasOverlayIssue && activity.length === 0}
+            <p class="muted diag-empty">
+              Sin novedades. Cuando una alerta o el TTS se omita, el motivo va a aparecer acá.
+            </p>
+          {/if}
+
+          {#if activity.length > 0}
+            <div class="activity-list">
+              {#each visibleActivity as item (item.id)}
+                <div
+                  class="activity-row"
+                  class:is-skipped={item.outcome === 'skipped'}
+                  class:is-error={item.outcome === 'error'}
+                >
+                  <span class="activity-dot" aria-hidden="true"></span>
+                  <div class="activity-body">
+                    <strong>{item.title}</strong>
+                    <p class="muted">{item.detail}</p>
+                  </div>
+                  <span class="muted activity-time">{relativeTime(item.at)}</span>
+                </div>
+              {/each}
+            </div>
+            {#if activity.length > 6}
+              <button
+                type="button"
+                class="link-btn activity-more"
+                onclick={() => (showAllActivity = !showAllActivity)}
+              >
+                {showAllActivity ? 'Ver menos' : `Ver todo (${activity.length})`}
+              </button>
+            {/if}
+          {/if}
+        </div>
+      </section>
     </div>
   </div>
 </div>
@@ -694,5 +824,114 @@
   .icon-btn:hover {
     background-color: var(--bg-hover);
     color: var(--text-primary);
+  }
+
+  .link-btn {
+    font-size: 0.75rem;
+    color: var(--kick-neon);
+    opacity: 0.9;
+  }
+
+  .link-btn:hover {
+    text-decoration: underline;
+  }
+
+  .diag-card {
+    padding: 12px 14px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border-subtle);
+    background-color: var(--bg-asphalt);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .diag-line {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    font-size: var(--text-sm);
+  }
+
+  .diag-counts {
+    color: var(--text-secondary);
+  }
+
+  .diag-warn {
+    margin: 2px 0;
+    padding: 8px 10px;
+    border-radius: var(--radius-sm);
+    background-color: rgba(255, 184, 0, 0.1);
+    border: 1px solid rgba(255, 184, 0, 0.35);
+    color: var(--text-primary);
+    font-size: 0.75rem;
+    line-height: 1.45;
+  }
+
+  .diag-empty {
+    margin: 2px 0 0;
+    font-size: 0.75rem;
+    line-height: 1.45;
+  }
+
+  .activity-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin-top: 4px;
+    border-top: 1px solid var(--border-subtle);
+    padding-top: 8px;
+  }
+
+  .activity-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 6px 2px;
+  }
+
+  .activity-dot {
+    width: 7px;
+    height: 7px;
+    margin-top: 5px;
+    border-radius: 50%;
+    background-color: var(--accent-success);
+    flex-shrink: 0;
+  }
+
+  .activity-row.is-skipped .activity-dot {
+    background-color: var(--accent-warn, #ffb800);
+  }
+
+  .activity-row.is-error .activity-dot {
+    background-color: var(--accent-danger, #ff6b6b);
+  }
+
+  .activity-body {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .activity-body strong {
+    font-size: 0.78rem;
+    font-weight: 600;
+  }
+
+  .activity-body p {
+    margin: 1px 0 0;
+    font-size: 0.72rem;
+    line-height: 1.4;
+  }
+
+  .activity-time {
+    font-size: 0.68rem;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .activity-more {
+    align-self: flex-start;
+    margin-top: 2px;
   }
 </style>

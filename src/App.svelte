@@ -657,10 +657,17 @@
         <button
           type="button"
           class="update-row"
-          disabled={installingUpdate}
+          disabled={installingUpdate || Boolean(status?.isLive)}
+          title={status?.isLive
+            ? 'Estás en vivo: podés actualizar cuando termines el stream.'
+            : 'Se instala sin asistentes y la app se reinicia sola.'}
           aria-label={`Descargar actualización v${pendingUpdate.version}`}
           onclick={async () => {
             if (installingUpdate) return;
+            if (status?.isLive) {
+              notify('Terminá el stream para actualizar sin cortar la transmisión.', 'info');
+              return;
+            }
             installingUpdate = true;
             try {
               await api.installUpdate();
@@ -672,10 +679,16 @@
         >
           <span class="nav-icon"><NavIcon name="download" size={18} /></span>
           <span class="update-row-text">
-            {installingUpdate ? 'Descargando…' : 'Actualizar app'}
+            {#if status?.isLive}
+              Actualizar al terminar
+            {:else if installingUpdate}
+              Instalando…
+            {:else}
+              Actualizar app
+            {/if}
             <span class="update-row-version">v{pendingUpdate.version}</span>
           </span>
-          {#if !installingUpdate}<span class="state-pill is-ready">Nuevo</span>{/if}
+          {#if !installingUpdate && !status?.isLive}<span class="state-pill is-ready">Nuevo</span>{/if}
         </button>
       {/if}
 
@@ -867,8 +880,16 @@
 
 <GuideDrawer onNavigate={navigateTo} />
 
-{#if showOnboarding}
-  <Onboarding onClose={closeOnboarding} onNavigate={navigateTo} />
+{#if showOnboarding && config}
+  <Onboarding
+    {config}
+    onClose={closeOnboarding}
+    onNavigate={navigateTo}
+    onApply={async (next) => {
+      const ok = await saveConfig(next);
+      if (!ok) throw new Error('No se pudo guardar la configuración');
+    }}
+  />
 {/if}
 
 <style>

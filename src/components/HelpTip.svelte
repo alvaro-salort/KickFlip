@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import { guide } from '../lib/guide.svelte';
   import type { GuideId } from '../lib/guide';
 
@@ -19,6 +20,48 @@
   let open = $state(false);
   let openTimer: ReturnType<typeof setTimeout> | null = null;
   let closeTimer: ReturnType<typeof setTimeout> | null = null;
+  let triggerEl = $state<HTMLButtonElement | null>(null);
+  let bubbleEl = $state<HTMLSpanElement | null>(null);
+  let bubbleLeft = $state(-9999);
+  let bubbleTop = $state(-9999);
+
+  // El popover va en fixed y se limita al viewport: si se abre cerca del
+  // sidebar, un posicionamiento absoluto lo recorta contra el borde.
+  async function positionBubble(): Promise<void> {
+    await tick();
+    const trigger = triggerEl;
+    const bubble = bubbleEl;
+    if (!trigger || !bubble) return;
+    const rect = trigger.getBoundingClientRect();
+    const width = bubble.offsetWidth;
+    const height = bubble.offsetHeight;
+    const margin = 8;
+    let left =
+      align === 'left'
+        ? rect.left
+        : align === 'right'
+          ? rect.right - width
+          : rect.left + rect.width / 2 - width / 2;
+    left = Math.min(Math.max(margin, left), window.innerWidth - width - margin);
+    let top = rect.bottom + margin;
+    if (top + height > window.innerHeight - margin) {
+      top = Math.max(margin, rect.top - height - margin);
+    }
+    bubbleLeft = left;
+    bubbleTop = top;
+  }
+
+  $effect(() => {
+    if (!open) return;
+    void positionBubble();
+    const reposition = () => void positionBubble();
+    window.addEventListener('resize', reposition);
+    window.addEventListener('scroll', reposition, true);
+    return () => {
+      window.removeEventListener('resize', reposition);
+      window.removeEventListener('scroll', reposition, true);
+    };
+  });
 
   function clearOpenTimer(): void {
     if (openTimer) {
@@ -89,6 +132,7 @@
   }}
 >
   <button
+    bind:this={triggerEl}
     type="button"
     class="help-trigger"
     aria-label={label}
@@ -104,7 +148,14 @@
   </button>
 
   {#if open}
-    <span class="help-bubble" class:align-left={align === 'left'} class:align-right={align === 'right'} role="tooltip">
+    <span
+      bind:this={bubbleEl}
+      class="help-bubble"
+      class:align-left={align === 'left'}
+      class:align-right={align === 'right'}
+      style={`left:${bubbleLeft}px;top:${bubbleTop}px`}
+      role="tooltip"
+    >
       <span>{text}</span>
       {#if example}<code class="mono">{example}</code>{/if}
       {#if guideId}
@@ -152,13 +203,10 @@
   }
 
   .help-bubble {
-    position: absolute;
-    top: calc(100% + 8px);
-    left: 50%;
-    transform: translateX(-50%);
-    z-index: 80;
+    position: fixed;
+    z-index: 300;
     width: max-content;
-    max-width: 280px;
+    max-width: min(280px, calc(100vw - 16px));
     padding: 10px 12px;
     border-radius: var(--radius-md);
     background-color: #111b0d;
@@ -174,17 +222,6 @@
     gap: 6px;
     white-space: normal;
     cursor: default;
-  }
-
-  .help-bubble.align-left {
-    left: 0;
-    transform: none;
-  }
-
-  .help-bubble.align-right {
-    left: auto;
-    right: 0;
-    transform: none;
   }
 
   .help-bubble code {

@@ -42,8 +42,8 @@ KickFlip corre localmente en Windows con Rust, Tauri v2 y Svelte. Se conecta dir
 
 Entrá a [Releases](https://github.com/alvaro-salort/KickFlip/releases/latest) y elegí la opción que prefieras:
 
-- **Instalador (`KickFlip_1.0.0_x64-setup.exe`):** recomendado para el día a día. Incluye soporte de actualizaciones automáticas dentro de la app (`Configuración` o barra superior).
-- **Versión portable (`KickFlip_1.0.0_x64-portable.zip`):** descomprimí la carpeta donde quieras y abrí `KickFlip.exe`. Incluye `portable.flag` para guardar toda la configuración junto al ejecutable sin escribir en `%AppData%`.
+- **Instalador (`KickFlip_1.4.0_x64-setup.exe`):** recomendado para el día a día. Incluye soporte de actualizaciones automáticas dentro de la app (`Configuración` o barra superior).
+- **Versión portable (`KickFlip_1.4.0_x64-portable.zip`):** descomprimí la carpeta donde quieras y abrí `KickFlip.exe`. Incluye `portable.flag` para guardar toda la configuración junto al ejecutable sin escribir en `%AppData%`.
 
 > **Nota sobre Windows SmartScreen:** al ser un proyecto open source sin certificado pago de firma comercial, Windows puede mostrar un aviso la primera vez que ejecutás el instalador. Tocá **Más información** y luego **Ejecutar de todas formas**. Podés revisar todo el código y los workflows de compilación pública en este repositorio.
 

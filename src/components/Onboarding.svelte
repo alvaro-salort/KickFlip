@@ -1,14 +1,28 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
   import NavIcon from './NavIcon.svelte';
   import type { IconName } from './NavIcon.svelte';
+  import type { AppConfig } from '../lib/types';
 
   interface Props {
+    config: AppConfig;
     onClose: () => void;
     onNavigate: (page: string) => void;
+    onApply: (next: AppConfig) => Promise<void>;
   }
 
-  let { onClose, onNavigate }: Props = $props();
+  let { config, onClose, onNavigate, onApply }: Props = $props();
+
+  let features = $state(
+    untrack(() => ({
+      tts: config.tts.enabled,
+      alerts: !config.overlays.alertsPaused,
+      chatbot: config.chatbot.enabled,
+      music: config.music.requestsEnabled || config.music.smtcEnabled
+    }))
+  );
+  let applying = $state(false);
+  let applyError = $state('');
   let step = $state(0);
   let cardEl = $state<HTMLDivElement | null>(null);
 
@@ -22,6 +36,7 @@
     text: string;
     cta: string;
     link?: { label: string; page: string };
+    features?: boolean;
   }
 
   const STEPS: Step[] = [
@@ -30,6 +45,13 @@
       title: 'Bienvenido a KickFlip',
       text: 'Tu centro de control para el chat, las alertas y OBS. Todo corre en tu PC.',
       cta: 'Empezar'
+    },
+    {
+      icon: 'layers',
+      title: 'Elegí qué usar',
+      text: 'Activá solo lo que necesitás ahora. Todo se puede cambiar después desde el menú.',
+      cta: 'Siguiente',
+      features: true
     },
     {
       icon: 'shield',
@@ -50,9 +72,28 @@
   const current = $derived(STEPS[step]);
   const isLast = $derived(step === STEPS.length - 1);
 
-  function next(): void {
+  async function applyFeatures(): Promise<void> {
+    const next = structuredClone($state.snapshot(config));
+    next.tts.enabled = features.tts;
+    next.overlays.alertsPaused = !features.alerts;
+    next.chatbot.enabled = features.chatbot;
+    next.music.requestsEnabled = features.music;
+    next.music.smtcEnabled = features.music;
+    await onApply(next);
+  }
+
+  async function next(): Promise<void> {
     if (isLast) {
-      onClose();
+      if (applying) return;
+      applying = true;
+      applyError = '';
+      try {
+        await applyFeatures();
+        onClose();
+      } catch (err) {
+        applyError = String(err);
+        applying = false;
+      }
       return;
     }
     step += 1;
@@ -95,6 +136,43 @@
     <h2 id="onboarding-title">{current.title}</h2>
     <p class="muted">{current.text}</p>
 
+    {#if current.features}
+      <div class="feature-list">
+        <label class="feature-row">
+          <input type="checkbox" bind:checked={features.tts} />
+          <span>
+            <strong>Voz TTS</strong>
+            <small>El chat y las alertas se leen en voz alta.</small>
+          </span>
+        </label>
+        <label class="feature-row">
+          <input type="checkbox" bind:checked={features.alerts} />
+          <span>
+            <strong>Alertas</strong>
+            <small>Follows, subs, Kicks y canjes aparecen en pantalla.</small>
+          </span>
+        </label>
+        <label class="feature-row">
+          <input type="checkbox" bind:checked={features.chatbot} />
+          <span>
+            <strong>Chatbot</strong>
+            <small>Comandos y anuncios automáticos en el chat.</small>
+          </span>
+        </label>
+        <label class="feature-row">
+          <input type="checkbox" bind:checked={features.music} />
+          <span>
+            <strong>Música</strong>
+            <small>Detección de lo que suena y pedidos con !sr.</small>
+          </span>
+        </label>
+      </div>
+    {/if}
+
+    {#if applyError}
+      <p class="apply-error">No se pudo guardar: {applyError}</p>
+    {/if}
+
     <div class="onboarding-actions">
       <button type="button" class="btn btn-ghost" onclick={onClose}>Saltar</button>
       <div class="onboarding-next">
@@ -103,8 +181,8 @@
             {current.link.label}
           </button>
         {/if}
-        <button type="button" class="btn btn-primary" onclick={next}>
-          {current.cta}
+        <button type="button" class="btn btn-primary" disabled={applying} onclick={() => void next()}>
+          {applying ? 'Guardando…' : current.cta}
         </button>
       </div>
     </div>
@@ -174,6 +252,49 @@
     margin: 0;
     max-width: 44ch;
     line-height: 1.5;
+  }
+
+  .feature-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin: 6px 0;
+  }
+
+  .feature-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 9px 11px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background-color: var(--bg-asphalt);
+    cursor: pointer;
+  }
+
+  .feature-row input {
+    margin-top: 2px;
+  }
+
+  .feature-row span {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+
+  .feature-row strong {
+    font-size: var(--text-sm);
+  }
+
+  .feature-row small {
+    color: var(--text-muted);
+    font-size: 0.72rem;
+    line-height: 1.4;
+  }
+
+  .apply-error {
+    color: var(--accent-danger, #ff6b6b);
+    font-size: 0.75rem;
   }
 
   .onboarding-actions {

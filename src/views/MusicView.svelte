@@ -190,6 +190,7 @@
                   <label class="field">
                     <span class="muted">Comando</span>
                     <input class="input" type="text" bind:value={musicCfg.requestCommand} />
+                    <span class="field-hint">Lo que escribe el viewer antes del nombre del tema.</span>
                   </label>
                   <label class="field">
                     <span class="muted">Quién puede pedir</span>
@@ -200,14 +201,17 @@
                       <option value="vip">VIPs</option>
                       <option value="moderator">Mods</option>
                     </select>
+                    <span class="field-hint">Rol mínimo para aceptar un pedido.</span>
                   </label>
                   <label class="field">
                     <span class="muted">Duración máx. (seg)</span>
                     <input class="input tabular" type="number" min="30" bind:value={musicCfg.maxDurationSeconds} />
+                    <span class="field-hint">Rechaza videos más largos para no trabar la cola.</span>
                   </label>
                   <label class="field">
                     <span class="muted">Máximo por usuario</span>
                     <input class="input tabular" type="number" min="1" bind:value={musicCfg.maxPerUser} />
+                    <span class="field-hint">Cuántos pedidos puede tener en cola la misma persona.</span>
                   </label>
                 </div>
               </div>

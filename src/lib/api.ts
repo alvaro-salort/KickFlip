@@ -1,4 +1,5 @@
 import type {
+  ActivityEntry,
   AppBootPayload,
   AppConfig,
   EventKind,
@@ -41,6 +42,7 @@ export async function subscribe(
 export const api = {
   getBootState: () => call<AppBootPayload>('get_boot_state'),
   overlayClients: () => call<OverlayClients>('overlay_clients'),
+  listActivity: (limit = 30) => call<ActivityEntry[]>('list_activity', { limit }),
   saveConfig: (next: AppConfig) => call<AppConfig>('save_config', { next }),
   connectKick: (channelSlug: string) =>
     call<KickStatusSnapshot>('connect_kick', { channelSlug }),
@@ -322,6 +324,10 @@ function createMockBoot(): AppBootPayload {
 function browserMock<T>(cmd: string, args?: Record<string, unknown>): T {
   const boot = createMockBoot();
   if (cmd === 'get_boot_state') return boot as T;
+  if (cmd === 'list_activity') return [] as T;
+  if (cmd === 'overlay_clients') {
+    return { counts: { alerts: 1, chat: 1 }, alertsDuplicates: false } as T;
+  }
   if (cmd === 'save_config' && args?.next) {
     mockConfigCache = args.next as AppConfig;
     return mockConfigCache as T;
