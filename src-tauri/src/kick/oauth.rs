@@ -13,8 +13,8 @@ use base64::Engine;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
+use tokio::sync::Notify;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -31,6 +31,8 @@ const CONNECTION_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_REQUEST_BYTES: usize = 8192;
 const EXPIRY_MARGIN_SECS: u64 = 60;
 const TOKENS_FILENAME: &str = "kick-oauth.json";
+pub const SESSION_EXPIRED_MSG: &str =
+    "tu sesión de Kick venció. Tocá «Conectar con Kick» para volver a entrar.";
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
@@ -216,9 +218,15 @@ async fn post_token(body: String) -> AppResult<TokenResponse> {
     let status = resp.status();
     let text = resp.text().await?;
     if !status.is_success() {
+        tracing::warn!(%status, body = %text.chars().take(200).collect::<String>(), "Kick rechazó el pedido de token");
+        // 400/401 en /oauth/token = código o refresh inválido (invalid_grant).
+        // Reintentar no sirve: hay que volver a autorizar.
+        if status == reqwest::StatusCode::BAD_REQUEST || status == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(AppError::KickAuth(String::from(SESSION_EXPIRED_MSG)));
+        }
         return Err(AppError::Kick(format!(
-            "Kick rechazó el token ({status}): {}",
-            text.chars().take(200).collect::<String>()
+            "Kick no pudo renovar la sesión ({}). Probá de nuevo en unos minutos.",
+            status.as_u16()
         )));
     }
     serde_json::from_str::<TokenResponse>(&text)
@@ -235,7 +243,15 @@ pub async fn exchange_code(code: &str, verifier: &str) -> AppResult<KickTokens> 
         .append_pair("code_verifier", verifier)
         .append_pair("code", code)
         .finish();
-    let tokens = post_token(body).await?.into_tokens(None);
+    let tokens = post_token(body)
+        .await
+        .map_err(|err| match err {
+            AppError::KickAuth(_) => AppError::Kick(String::from(
+                "Kick no aceptó la autorización. Probá conectar de nuevo.",
+            )),
+            other => other,
+        })?
+        .into_tokens(None);
     if tokens.access_token.is_empty() {
         return Err(AppError::Kick(String::from("Kick devolvió un token vacío")));
     }
@@ -244,7 +260,7 @@ pub async fn exchange_code(code: &str, verifier: &str) -> AppResult<KickTokens> 
 
 pub async fn refresh(tokens: &KickTokens) -> AppResult<KickTokens> {
     if tokens.refresh_token.is_empty() {
-        return Err(AppError::Kick(String::from("no hay refresh token para renovar")));
+        return Err(AppError::KickAuth(String::from(SESSION_EXPIRED_MSG)));
     }
     let secret = client_secret()?;
     let body = url::form_urlencoded::Serializer::new(String::new())
@@ -278,7 +294,7 @@ impl CallbackListener {
         let v6 = TcpListener::bind(("::1", CALLBACK_PORT)).await.ok();
         if v4.is_none() && v6.is_none() {
             return Err(AppError::Kick(format!(
-                "el puerto {CALLBACK_PORT} está ocupado; cerralo y reintentá el login"
+                "otro programa está usando el puerto {CALLBACK_PORT}, que KickFlip necesita para el login. Cerrá otras copias de KickFlip y probá de nuevo."
             )));
         }
         Ok(Self { v4, v6 })
@@ -348,7 +364,9 @@ fn is_callback_target(target: &str) -> bool {
 }
 
 fn timeout_error() -> AppError {
-    AppError::Kick(String::from("timeout esperando la autorización de Kick"))
+    AppError::Kick(String::from(
+        "se venció el tiempo para autorizar en el navegador. Tocá «Conectar con Kick» de nuevo.",
+    ))
 }
 
 async fn handle_callback_connection(
@@ -375,7 +393,11 @@ async fn handle_callback_connection(
 ///
 /// Cada conexión se atiende en su propia tarea: el navegador abre sockets de
 /// preconnect vacíos y, si se leen en serie, bloquean la redirección real.
-pub async fn await_code(listener: &CallbackListener, expected_state: &str) -> AppResult<String> {
+pub async fn await_code(
+    listener: &CallbackListener,
+    expected_state: &str,
+    cancel: &Notify,
+) -> AppResult<String> {
     let deadline = tokio::time::Instant::now() + LOGIN_TIMEOUT;
     let (tx, mut rx) = tokio::sync::mpsc::channel::<AppResult<String>>(8);
 
@@ -386,6 +408,9 @@ pub async fn await_code(listener: &CallbackListener, expected_state: &str) -> Ap
         }
 
         tokio::select! {
+            _ = cancel.notified() => {
+                return Err(AppError::Kick(String::from(LOGIN_REPLACED_MSG)));
+            }
             accepted = tokio::time::timeout(remaining, listener.accept()) => {
                 match accepted {
                     Ok(Ok(stream)) => {
@@ -410,24 +435,40 @@ pub async fn await_code(listener: &CallbackListener, expected_state: &str) -> Ap
     }
 }
 
-static LOGIN_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+pub const LOGIN_REPLACED_MSG: &str = "autorización reemplazada por un intento nuevo";
 
-/// Un solo login a la vez. Sin esto, un segundo intento choca con el puerto del
-/// callback que tomó el primero y el error resultante ("puerto ocupado") miente.
-struct LoginGuard;
+static CURRENT_LOGIN: Mutex<Option<Arc<Notify>>> = Mutex::new(None);
 
-impl LoginGuard {
-    fn acquire() -> AppResult<Self> {
-        LOGIN_IN_PROGRESS
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .map(|_| Self)
-            .map_err(|_| AppError::Kick(String::from("ya hay una autorización de Kick en curso")))
+/// Un solo login a la vez, pero el último gana: si el streamer cerró la pestaña
+/// y vuelve a tocar "Conectar", el intento anterior se cancela y libera el
+/// puerto en vez de bloquear 10 minutos con "ya hay una autorización en curso".
+struct LoginSlot {
+    cancel: Arc<Notify>,
+}
+
+impl LoginSlot {
+    fn take_over() -> (Self, bool) {
+        let cancel = Arc::new(Notify::new());
+        let previous = CURRENT_LOGIN
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .replace(Arc::clone(&cancel));
+        let replaced = previous.is_some();
+        if let Some(previous) = previous {
+            previous.notify_one();
+        }
+        (Self { cancel }, replaced)
     }
 }
 
-impl Drop for LoginGuard {
+impl Drop for LoginSlot {
     fn drop(&mut self) {
-        LOGIN_IN_PROGRESS.store(false, Ordering::SeqCst);
+        let mut guard = CURRENT_LOGIN
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.as_ref().is_some_and(|current| Arc::ptr_eq(current, &self.cancel)) {
+            *guard = None;
+        }
     }
 }
 
@@ -435,9 +476,20 @@ impl Drop for LoginGuard {
 pub async fn login(app: &tauri::AppHandle, paths: &AppPaths) -> AppResult<KickTokens> {
     use tauri_plugin_opener::OpenerExt;
 
-    let _login_guard = LoginGuard::acquire()?;
+    let (slot, replaced) = LoginSlot::take_over();
 
-    let listener = CallbackListener::bind().await?;
+    // El intento anterior suelta el puerto al cancelarse; darle un momento.
+    let mut listener = CallbackListener::bind().await;
+    if replaced {
+        for _ in 0..15 {
+            if listener.is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            listener = CallbackListener::bind().await;
+        }
+    }
+    let listener = listener?;
     let verifier = random_token(32);
     let state = random_token(16);
     let url = authorize_url(&state, &pkce_challenge(&verifier));
@@ -446,7 +498,8 @@ pub async fn login(app: &tauri::AppHandle, paths: &AppPaths) -> AppResult<KickTo
         .open_url(url, None::<&str>)
         .map_err(|err| AppError::Window(format!("no se pudo abrir el navegador: {err}")))?;
 
-    let code = await_code(&listener, &state).await?;
+    let code = await_code(&listener, &state, &slot.cancel).await?;
+    drop(listener);
     let mut tokens = exchange_code(&code, &verifier).await?;
     // Best-effort: si falla, el login igual sirve y el reconocimiento cae al texto.
     if let Ok((user_id, user_name)) = crate::kick::official::authorized_user(&tokens.access_token).await
@@ -459,16 +512,29 @@ pub async fn login(app: &tauri::AppHandle, paths: &AppPaths) -> AppResult<KickTo
 }
 
 /// Devuelve un access token vigente, renovándolo si está por vencer.
-///
-/// Un solo refresh a la vez: Kick rota el `refresh_token` y dos pedidos
-/// concurrentes con el mismo token hacen fallar al segundo con `invalid_grant`.
 pub async fn valid_access_token(paths: &AppPaths) -> AppResult<String> {
-    let tokens = load_tokens(paths)
-        .ok_or_else(|| AppError::Kick(String::from("no hay sesión de Kick autorizada")))?;
+    let tokens = load_tokens(paths).ok_or_else(no_session_error)?;
     if !tokens.is_expired() {
         return Ok(tokens.access_token);
     }
+    renew(paths, None).await
+}
 
+/// Renueva aunque el token parezca vigente: Kick lo rechazó con 401. Si otro
+/// pedido ya lo renovó (el access token cambió), usa ese sin pedir otro.
+pub async fn force_refresh(paths: &AppPaths, rejected_token: &str) -> AppResult<String> {
+    renew(paths, Some(rejected_token)).await
+}
+
+fn no_session_error() -> AppError {
+    AppError::KickAuth(String::from(
+        "conectá tu cuenta de Kick (botón «Conectar con Kick») para usar esta función.",
+    ))
+}
+
+/// Un solo refresh a la vez: Kick rota el `refresh_token` y dos pedidos
+/// concurrentes con el mismo token hacen fallar al segundo con `invalid_grant`.
+async fn renew(paths: &AppPaths, rejected_token: Option<&str>) -> AppResult<String> {
     static REFRESH_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
     let _guard = REFRESH_LOCK
         .get_or_init(|| tokio::sync::Mutex::new(()))
@@ -476,15 +542,30 @@ pub async fn valid_access_token(paths: &AppPaths) -> AppResult<String> {
         .await;
 
     // Otro pedido pudo haber renovado mientras esperábamos el turno.
-    let tokens = load_tokens(paths)
-        .ok_or_else(|| AppError::Kick(String::from("no hay sesión de Kick autorizada")))?;
-    if !tokens.is_expired() {
+    let tokens = load_tokens(paths).ok_or_else(no_session_error)?;
+    let already_renewed = match rejected_token {
+        Some(rejected) => tokens.access_token != rejected && !tokens.is_expired(),
+        None => !tokens.is_expired(),
+    };
+    if already_renewed {
         return Ok(tokens.access_token);
     }
 
-    let refreshed = refresh(&tokens).await?;
-    save_tokens(paths, &refreshed)?;
-    Ok(refreshed.access_token)
+    match refresh(&tokens).await {
+        Ok(refreshed) => {
+            save_tokens(paths, &refreshed)?;
+            Ok(refreshed.access_token)
+        }
+        Err(err @ AppError::KickAuth(_)) => {
+            // El refresh ya no sirve: borrar la sesión para que la app muestre
+            // "Conectar con Kick" en vez de fallar en silencio en cada comando.
+            tracing::warn!("Kick rechazó el refresh token; se borra la sesión guardada");
+            clear_tokens(paths);
+            Err(err)
+        }
+        // Red caída o Kick con problemas: la sesión sigue siendo válida.
+        Err(err) => Err(err),
+    }
 }
 
 #[cfg(test)]
@@ -536,12 +617,21 @@ mod tests {
         assert!(parse_callback("/oauth/kick/callback?code=&state=xyz", "xyz").is_err());
     }
 
-    #[test]
-    fn only_one_login_can_be_in_flight() {
-        let first = LoginGuard::acquire().expect("primer login");
-        assert!(LoginGuard::acquire().is_err());
+    #[tokio::test]
+    async fn a_new_login_cancels_the_previous_one() {
+        let (first, replaced) = LoginSlot::take_over();
+        assert!(!replaced);
+        let (second, replaced) = LoginSlot::take_over();
+        assert!(replaced, "el segundo intento debe reemplazar al primero");
+        // El primero recibe la cancelación aunque todavía no estuviera esperando.
+        tokio::time::timeout(Duration::from_millis(200), first.cancel.notified())
+            .await
+            .expect("el intento viejo se cancela");
+        // Al terminar el viejo no debe borrar el slot del nuevo.
         drop(first);
-        assert!(LoginGuard::acquire().is_ok());
+        assert!(CURRENT_LOGIN.lock().unwrap().is_some());
+        drop(second);
+        assert!(CURRENT_LOGIN.lock().unwrap().is_none());
     }
 
     #[test]

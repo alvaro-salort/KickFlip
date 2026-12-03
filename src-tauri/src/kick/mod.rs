@@ -13,7 +13,7 @@ use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, WebviewUrl, WebviewWindowBuilder};
 use tokio::sync::{mpsc, oneshot, Mutex, RwLock};
 use tokio::task::JoinHandle;
 
@@ -308,7 +308,7 @@ impl KickClient {
         let _connect_guard = self.connect_lock.lock().await;
         let slug = sanitize_channel_slug(raw_slug);
         if slug.is_empty() {
-            return Err(AppError::InvalidInput(String::from("channel slug is empty")));
+            return Err(AppError::InvalidInput(String::from("escribí el nombre de tu canal de Kick.")));
         }
 
         self.stop_connection_tasks().await;
@@ -711,26 +711,25 @@ impl KickClient {
         match outcome {
             Ok(Ok(Ok(val))) => extract_resolved_channel(slug, &val),
             Ok(Ok(Err(msg))) => Err(AppError::Kick(msg)),
-            _ => Err(AppError::Kick(format!("timeout resolving kick channel @{slug}"))),
+            _ => Err(AppError::Kick(format!(
+                "Kick no respondió al buscar @{slug}. Revisá tu conexión y probá de nuevo."
+            ))),
         }
     }
 
-    pub async fn send_chat_message(&self, _app: &AppHandle, message: &str) -> AppResult<()> {
+    pub async fn send_chat_message(&self, app: &AppHandle, message: &str) -> AppResult<()> {
         let snap = self.status().await;
         if snap.chatroom_id == 0 || snap.channel_id == 0 {
-            return Err(AppError::Kick(String::from("not connected to a chatroom")));
-        }
-        if oauth::load_tokens(&self.paths).is_none() {
             return Err(AppError::Kick(String::from(
-                "Autorizá tu cuenta de Kick en Ajustes para escribir en el chat.",
+                "conectá tu canal antes de escribir en el chat.",
             )));
         }
-        let token = oauth::valid_access_token(&self.paths).await?;
         // La página v2 a veces no trae `user_id`. Si la cuenta autorizada es
         // la del canal, su id es el broadcaster y podemos mandar igual.
         let broadcaster_id = if snap.broadcaster_user_id != 0 {
             snap.broadcaster_user_id
         } else {
+            let token = self.access_token(app).await?;
             match official::authorized_user(&token).await {
                 Ok((id, name)) if handles_match(&name, &snap.channel_slug) => id,
                 _ => 0,
@@ -738,7 +737,7 @@ impl KickClient {
         };
         if broadcaster_id == 0 {
             return Err(AppError::Kick(String::from(
-                "no se pudo resolver el user_id del streamer; reconectá el canal",
+                "no se pudo identificar tu canal en Kick. Desconectá y volvé a conectar el canal.",
             )));
         }
         if snap.broadcaster_user_id == 0 {
@@ -746,20 +745,58 @@ impl KickClient {
         }
         // Se registra antes de enviar: el eco puede llegar primero.
         self.record_sent_message(message).await;
-        official::send_chat(&token, broadcaster_id, message).await
+        self.with_token(app, |token| async move {
+            official::send_chat(&token, broadcaster_id, message).await
+        })
+        .await
     }
 
-    pub async fn delete_message(&self, _app: &AppHandle, message_id: &str) -> AppResult<()> {
+    pub async fn delete_message(&self, app: &AppHandle, message_id: &str) -> AppResult<()> {
         if message_id.trim().is_empty() {
-            return Err(AppError::Kick(String::from("message id missing")));
+            return Err(AppError::InvalidInput(String::from("falta el id del mensaje.")));
         }
-        if oauth::load_tokens(&self.paths).is_none() {
-            return Err(AppError::Kick(String::from(
-                "Autorizá tu cuenta de Kick en Ajustes para borrar mensajes.",
-            )));
+        self.with_token(app, |token| async move {
+            official::delete_message(&token, message_id).await
+        })
+        .await
+    }
+
+    async fn access_token(&self, app: &AppHandle) -> AppResult<String> {
+        let result = oauth::valid_access_token(&self.paths).await;
+        self.sync_lost_session(app, &result).await;
+        result
+    }
+
+    /// Corre un pedido a la API oficial. Si Kick responde 401 con un token que
+    /// creíamos vigente, renueva una vez y reintenta antes de rendirse.
+    async fn with_token<T, F, Fut>(&self, app: &AppHandle, op: F) -> AppResult<T>
+    where
+        F: Fn(String) -> Fut,
+        Fut: std::future::Future<Output = AppResult<T>>,
+    {
+        let token = self.access_token(app).await?;
+        let result = match op(token.clone()).await {
+            Err(AppError::KickAuth(_)) => match oauth::force_refresh(&self.paths, &token).await {
+                Ok(fresh) => op(fresh).await,
+                Err(err) => Err(err),
+            },
+            other => other,
+        };
+        self.sync_lost_session(app, &result).await;
+        result
+    }
+
+    /// Si el refresh fue rechazado, la sesión se borró del disco: reflejarlo
+    /// en la interfaz para que vuelva a ofrecer "Conectar con Kick".
+    async fn sync_lost_session<T>(&self, app: &AppHandle, result: &AppResult<T>) {
+        if !matches!(result, Err(AppError::KickAuth(_))) || oauth::load_tokens(&self.paths).is_some() {
+            return;
         }
-        let token = oauth::valid_access_token(&self.paths).await?;
-        official::delete_message(&token, message_id).await
+        if !self.status.read().await.oauth_connected {
+            return;
+        }
+        self.set_oauth_status(false, "").await;
+        let _ = app.emit("kickflip:status", &self.status().await);
     }
 }
 
@@ -972,12 +1009,12 @@ pub fn extract_resolved_channel(slug: &str, body: &Value) -> AppResult<ResolvedC
     let channel_id = body
         .get("id")
         .and_then(Value::as_u64)
-        .ok_or_else(|| AppError::Kick(format!("channel @{slug} not found")))?;
+        .ok_or_else(|| AppError::Kick(format!("no se encontró el canal @{slug} en Kick.")))?;
     let chatroom_id = body
         .get("chatroom")
         .and_then(|c| c.get("id"))
         .and_then(Value::as_u64)
-        .ok_or_else(|| AppError::Kick(format!("chatroom not found for @{slug}")))?;
+        .ok_or_else(|| AppError::Kick(format!("el canal @{slug} no tiene chat disponible.")))?;
     let broadcaster_user_id = body
         .get("user_id")
         .and_then(Value::as_u64)

@@ -35,19 +35,20 @@ async fn expect_success(request: reqwest::RequestBuilder) -> AppResult<()> {
     }
     let body = resp.text().await.unwrap_or_default();
     Err(match status.as_u16() {
-        401 => AppError::Kick(String::from(
-            "Kick rechazó el token: reautorizá la cuenta desde Ajustes.",
-        )),
+        401 => AppError::KickAuth(String::from(super::oauth::SESSION_EXPIRED_MSG)),
         403 => AppError::Kick(String::from(
-            "la cuenta autorizada no tiene permiso para esa acción en este canal.",
+            "tu cuenta de Kick no tiene permiso para eso en este canal. Si conectaste otra cuenta, volvé a conectar con la del canal.",
         )),
         429 => AppError::Kick(String::from(
             "Kick está limitando los pedidos (429). Esperá unos segundos.",
         )),
-        _ => AppError::Kick(format!(
-            "Kick respondió {status}: {}",
-            body.chars().take(200).collect::<String>()
-        )),
+        _ => {
+            tracing::warn!(%status, body = %body.chars().take(200).collect::<String>(), "la API de Kick rechazó el pedido");
+            AppError::Kick(format!(
+                "Kick no aceptó el pedido ({}). Probá de nuevo en unos segundos.",
+                status.as_u16()
+            ))
+        }
     })
 }
 
@@ -129,6 +130,39 @@ pub async fn authorized_user(token: &str) -> AppResult<(u64, String)> {
     Ok((user_id, user_name))
 }
 
+/// Slug del canal de la cuenta autorizada. Con esto el login alcanza para
+/// conectar: el streamer no tiene que escribir el nombre del canal.
+pub async fn channel_slug_for(token: &str, broadcaster_user_id: u64) -> AppResult<String> {
+    let mut url = format!("{API_BASE}/channels");
+    if broadcaster_user_id != 0 {
+        url.push_str(&format!("?broadcaster_user_id={broadcaster_user_id}"));
+    }
+    let resp = client()?.get(url).bearer_auth(token).send().await?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(AppError::Kick(format!(
+            "no se pudo leer el canal de la cuenta ({status})"
+        )));
+    }
+    let body: serde_json::Value = resp.json().await?;
+    parse_channel_slug(&body).ok_or_else(|| {
+        AppError::Kick(String::from(
+            "Kick no devolvió un canal para esta cuenta. Revisá que tenga el email verificado y el nombre de usuario elegido.",
+        ))
+    })
+}
+
+fn parse_channel_slug(body: &serde_json::Value) -> Option<String> {
+    body.get("data")?
+        .as_array()?
+        .first()?
+        .get("slug")?
+        .as_str()
+        .map(str::trim)
+        .filter(|slug| !slug.is_empty())
+        .map(str::to_string)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -141,6 +175,14 @@ mod tests {
         assert!(validate_message_id("../token").is_err());
         assert!(validate_message_id("abc/def").is_err());
         assert!(validate_message_id("abc?x=1").is_err());
+    }
+
+    #[test]
+    fn channel_slug_is_read_from_the_public_api() {
+        let body = json!({ "data": [{ "broadcaster_user_id": 7, "slug": "tomas-kj4" }] });
+        assert_eq!(parse_channel_slug(&body).as_deref(), Some("tomas-kj4"));
+        assert_eq!(parse_channel_slug(&json!({ "data": [] })), None);
+        assert_eq!(parse_channel_slug(&json!({ "data": [{ "slug": " " }] })), None);
     }
 
     #[test]

@@ -485,13 +485,13 @@ async fn process_single_event(
                             tracing::warn!(error = %err, "bot reply failed");
                             let _ = app_c.emit(
                                 "kickflip:chatbot-error",
-                                serde_json::json!({ "message": err.to_string() }),
+                                serde_json::json!({ "message": err.user_message() }),
                             );
                             record_activity(
                                 &app_c,
                                 "commands",
                                 format!("No se pudo responder {trigger}"),
-                                err.to_string(),
+                                err.user_message(),
                                 "error",
                             )
                             .await;
@@ -709,7 +709,7 @@ fn spawn_timer_loop(app: AppHandle, rt: &AppRuntime) {
                                     &app_c,
                                     "commands",
                                     String::from("No se pudo enviar un timer"),
-                                    err.to_string(),
+                                    err.user_message(),
                                     "error",
                                 )
                                 .await;
@@ -938,6 +938,8 @@ pub struct KickOAuthStatus {
     pub expired: bool,
     pub expires_at: u64,
     pub user_name: String,
+    /// Canal de la cuenta autorizada (solo lo completa el login).
+    pub channel_slug: String,
 }
 
 impl KickOAuthStatus {
@@ -945,15 +947,19 @@ impl KickOAuthStatus {
         match tokens {
             Some(t) if !t.access_token.is_empty() => Self {
                 connected: true,
-                expired: t.is_expired(),
+                // El access token vence cada pocas horas y se renueva solo; solo
+                // está "vencida" si ya no hay con qué renovarla.
+                expired: t.is_expired() && t.refresh_token.is_empty(),
                 expires_at: t.expires_at,
                 user_name: t.user_name,
+                channel_slug: String::new(),
             },
             _ => Self {
                 connected: false,
                 expired: false,
                 expires_at: 0,
                 user_name: String::new(),
+                channel_slug: String::new(),
             },
         }
     }
@@ -969,7 +975,26 @@ async fn start_kick_oauth(
         .map_err(String::from)?;
     state.kick.set_oauth_status(true, &tokens.user_name).await;
     let _ = app.emit("kickflip:status", &state.kick.status().await);
-    Ok(KickOAuthStatus::from_tokens(Some(tokens)))
+
+    // Con la cuenta autorizada ya sabemos cuál es el canal: si todavía no hay
+    // uno configurado, se completa solo y la interfaz puede conectar directo.
+    let mut result = KickOAuthStatus::from_tokens(Some(tokens.clone()));
+    match kick::official::channel_slug_for(&tokens.access_token, tokens.user_id).await {
+        Ok(slug) => {
+            let has_channel = !state.config_store.snapshot().await.channel_slug.trim().is_empty();
+            if !has_channel {
+                let saved = state
+                    .config_store
+                    .update(|draft| draft.channel_slug = slug.clone())
+                    .await
+                    .map_err(String::from)?;
+                let _ = app.emit("kickflip:config", &saved);
+            }
+            result.channel_slug = slug;
+        }
+        Err(err) => tracing::warn!(error = %err, "no se pudo leer el canal de la cuenta autorizada"),
+    }
+    Ok(result)
 }
 
 #[tauri::command]
