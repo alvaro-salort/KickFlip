@@ -1,13 +1,9 @@
 ﻿<script lang="ts">
   import { onDestroy, onMount, untrack } from 'svelte';
   import { openUrl } from '@tauri-apps/plugin-opener';
-  import NavIcon from '../components/NavIcon.svelte';
-  import HelpTip from '../components/HelpTip.svelte';
-  import SaveBadge from '../components/SaveBadge.svelte';
+  import NavIcon from '../components/NavIcon.svelte';  import SaveBadge from '../components/SaveBadge.svelte';
   import { api } from '../lib/api';
   import { bindAutosave, createAutosave } from '../lib/autosave.svelte';
-  import { checklist } from '../lib/checklist.svelte';
-  import { uiMode } from '../lib/uiMode.svelte';
   import { t } from '../lib/i18n';
   import type {
     AppConfig,
@@ -148,9 +144,7 @@
         finishVoiceTest();
         return;
       }
-      await api.testTtsVoice(testText);
-      checklist.mark('voiceChosen');
-      onNotify('Prueba de voz enviada');
+      await api.testTtsVoice(testText);      onNotify('Prueba de voz enviada');
     } catch (err) {
       finishVoiceTest();
       onNotify(String(err), 'error');
@@ -159,9 +153,7 @@
 
   function selectVoice(id: string): void {
     if (tts.provider === 'fishAudio') tts.fishVoiceId = id;
-    else if (tts.provider === 'edgeNeural') tts.edgeVoiceId = id;
-    checklist.mark('voiceChosen');
-    saver.schedule();
+    else if (tts.provider === 'edgeNeural') tts.edgeVoiceId = id;    saver.schedule();
   }
 
   function playVoice(id: string): void {
@@ -189,11 +181,7 @@
   <div class="view-header">
     <div class="title-line">
       <h1>{t('tts.title')}</h1>
-      <HelpTip
-        text="KickFlip puede leer en voz alta lo que escribe el chat y tus alertas. Elegí una voz y probala."
-        align="left" guideId="voz"
-      />
-    </div>
+          </div>
     <SaveBadge state={saver.state} />
   </div>
 
@@ -216,12 +204,7 @@
         <label class="field" data-search="voz-voz">
           <span class="muted label-with-help">
             Voz
-            <HelpTip
-              text="Edge Neural es gratis y no necesita clave. Fish Audio usa tu propia clave gratuita."
-              example="Elegí una voz del catálogo →"
-              guideId="voz"
-            />
-          </span>
+                      </span>
           <select class="select" bind:value={tts.provider as TtsProvider} onchange={loadVoices}>
             <option value="fishAudio">{t('tts.providerFish')}</option>
             <option value="edgeNeural">{t('tts.providerEdge')}</option>
@@ -322,7 +305,6 @@
           </label>
         </div>
 
-        {#if !uiMode.simple}
           <div>
             <button
               type="button"
@@ -423,7 +405,6 @@
               </div>
             {/if}
           </div>
-        {/if}
 
         <div class="row-divider">
           <div class="inline-row">

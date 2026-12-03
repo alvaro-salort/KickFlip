@@ -1,11 +1,4 @@
-export type GuideId =
-  | 'inicio'
-  | 'canal'
-  | 'alertas'
-  | 'voz'
-  | 'chatbot'
-  | 'widgets'
-  | 'ajustes';
+export type GuideId = 'canal' | 'escena' | 'voz';
 
 export interface GuideImage {
   src: string;
@@ -25,82 +18,28 @@ export interface GuideSection {
 
 export const GUIDE: GuideSection[] = [
   {
-    id: 'inicio',
-    title: 'Puesta en marcha',
-    summary: 'Los 4 pasos para dejar KickFlip listo antes de salir en vivo.',
-    steps: [
-      'Conectá tu canal desde la barra de la izquierda.',
-      'Probá una alerta para confirmar que se ve y suena.',
-      'Elegí la voz que va a leer el chat.',
-      'Copiá el link del chat y pegalo en OBS.',
-    ],
-    page: 'home',
-    keywords: 'inicio empezar checklist primeros pasos configurar'
-  },
-  {
     id: 'canal',
-    title: 'Conectar tu canal y tu cuenta',
-    summary: 'El canal recibe los eventos. La cuenta te deja moderar y responder.',
+    title: 'Conectar Kick',
+    summary: 'El canal recibe los eventos. La cuenta te deja responder y usar comandos.',
     steps: [
       'Escribí tu usuario de Kick en la barra lateral y tocá Conectar.',
-      'Para moderar o responder, autorizá tu cuenta desde Ajustes.',
-      'La cuenta bot es opcional: solo si querés responder con otro usuario.',
+      'Andá a Ajustes y autorizá tu cuenta con «Conectar con Kick».',
+      'Volvé a En vivo: el estado tiene que decir “cuenta autorizada”.',
     ],
     page: 'settings',
-    keywords: 'canal conectar cuenta kick login oauth sesion bot moderar'
+    keywords: 'canal conectar cuenta kick oauth autorizar inicio'
   },
   {
-    id: 'alertas',
-    title: 'Alertas',
-    summary: 'Qué se ve y suena cuando alguien te sigue, se suscribe o tira Kicks.',
+    id: 'escena',
+    title: 'Pegar /scene en OBS',
+    summary: 'Una sola fuente 1920×1080 con alertas y chat ya ubicados.',
     steps: [
-      'Creá una regla con una plantilla: Follow, Kicks o Subs.',
-      'Cambiá el texto y mirá la vista previa en la misma pantalla.',
-      'Usá “Probar en OBS” para verla en tu escena.',
-      'Las opciones de animación, color y duración están en “Más opciones”.',
-    ],
-    page: 'alerts',
-    keywords: 'alertas follow sub kicks sonido animacion overlay regla'
-  },
-  {
-    id: 'voz',
-    title: 'Voz (TTS)',
-    summary: 'KickFlip puede leer el chat y las alertas con una voz natural.',
-    steps: [
-      'Prendé “Leer en voz alta”.',
-      'Elegí una voz del catálogo y tocala con ▶ para escucharla.',
-      'Decidí qué leer: todo el chat, solo un comando o desde cierta cantidad de Kicks.',
-      'Si querés ajustar el volumen o el filtro de spam, abrí “Más opciones”.',
-    ],
-    page: 'tts',
-    keywords: 'voz tts leer chat audio fish edge velocidad volumen cola'
-  },
-  {
-    id: 'chatbot',
-    title: 'Chatbot',
-    summary: 'Respuestas automáticas y anuncios que se repiten solos.',
-    steps: [
-      'Creá un comando: a la izquierda lo que escriben, a la derecha lo que responde.',
-      'Insertá variables como $(user) con el selector “＋ Variable”.',
-      'Probá el comando en el simulador antes de usarlo en vivo.',
-      'En la pestaña Anuncios podés programar mensajes cada cierta cantidad de minutos.',
-    ],
-    page: 'chatbot',
-    keywords: 'chatbot comando respuesta variable timer anuncio bot'
-  },
-  {
-    id: 'widgets',
-    title: 'Widgets para OBS',
-    summary: 'Las ventanas que agregás a tu escena: alertas, chat y BRB.',
-    steps: [
-      'Elegí un widget de la lista y mirá la vista previa.',
-      'Tocá “Copiar para OBS”.',
-      'En OBS agregá una fuente con el +, elegí Navegador y pegá el link.',
-      'Usá «Copiar ancho» y «Copiar alto» para poner exactamente el tamaño recomendado.',
-      'Si tenés la misma fuente en dos escenas, activá «Apagar fuente cuando no esté visible».',
+      'Entrá a Overlays OBS y copiá el enlace de «Escena completa».',
+      'En OBS tocá +, elegí Navegador y pegá la URL.',
+      'Poné ancho 1920 y alto 1080. Listo: alertas arriba y chat en la esquina.',
     ],
     page: 'overlays',
-    keywords: 'widgets obs overlay alertas chat brb navegador tamano',
+    keywords: 'scene escena obs overlay alertas chat navegador 1920 1080',
     images: [
       {
         src: '/guides/obs-add-source.svg',
@@ -110,27 +49,21 @@ export const GUIDE: GuideSection[] = [
       {
         src: '/guides/obs-browser-source.svg',
         alt: 'Diálogo de propiedades de una fuente de navegador con URL, ancho y alto',
-        caption: 'Pegá la URL y usá el ancho y alto recomendados del widget.'
-      },
-      {
-        src: '/guides/obs-audio.svg',
-        alt: 'Mezclador de audio de OBS con una fuente duplicada marcada',
-        caption: 'Una sola fuente por overlay evita el audio duplicado.'
+        caption: 'Pegá la URL de la escena y usá 1920×1080.'
       }
     ]
   },
   {
-    id: 'ajustes',
-    title: 'Ajustes, copias y puerto',
-    summary: 'Cuenta, respaldos, modo simple y el puerto local que usa OBS.',
+    id: 'voz',
+    title: 'Voz con Fish Audio',
+    summary: 'La voz suena directo en esta PC, una sola vez, sin depender de OBS.',
     steps: [
-      'Conectá tu cuenta desde “Conectá tu canal”.',
-      'Guardá una copia de seguridad en un archivo para no perder la configuración.',
-      'Si el puerto 3877 está ocupado, cambialo en “Puerto y red” y reiniciá KickFlip.',
-      'El modo simple oculta las opciones avanzadas de todas las secciones.',
+      'En Voz TTS elegí Fish Audio y pegá tu clave gratuita.',
+      'Validá la clave y elegí una voz del catálogo.',
+      'Probá la voz: tiene que sonar una sola vez en los parlantes o auriculares.',
     ],
-    page: 'settings',
-    keywords: 'ajustes copia respaldo backup puerto red simple avanzado'
+    page: 'tts',
+    keywords: 'voz tts fish audio clave catalogo leer'
   }
 ];
 

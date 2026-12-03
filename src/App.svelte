@@ -1,12 +1,11 @@
 ﻿<script lang="ts">
-  import { onMount, onDestroy, tick } from 'svelte';
+  import { onMount, onDestroy } from 'svelte';
   import NavIcon, { type IconName } from './components/NavIcon.svelte';
   import GuideDrawer from './components/GuideDrawer.svelte';
   import { api, subscribe } from './lib/api';
   import { clearLocalTts, playLocalTts, setLocalTtsMuted } from './lib/ttsPlayer';
   import { guide } from './lib/guide.svelte';
   import { t } from './lib/i18n';
-  import { searchEntries, type SearchEntry } from './lib/searchIndex';
   import logoUrl from './assets/logo.png';
   import bannerUrl from './assets/banner.png';
   import type {
@@ -20,7 +19,6 @@
     UpdateAvailableEvent
   } from './lib/types';
 
-  import HomeView from './views/HomeView.svelte';
   import LiveView from './views/LiveView.svelte';
   import AlertsView from './views/AlertsView.svelte';
   import TtsView from './views/TtsView.svelte';
@@ -29,7 +27,6 @@
   import SettingsView from './views/SettingsView.svelte';
 
   type TabId =
-    | 'home'
     | 'live'
     | 'alerts'
     | 'tts'
@@ -37,7 +34,7 @@
     | 'overlays'
     | 'settings';
 
-  let activeTab = $state<TabId>('home');
+  let activeTab = $state<TabId>('live');
   let boot = $state<AppBootPayload | null>(null);
   let config = $state<AppConfig | null>(null);
   let status = $state<KickStatusSnapshot | null>(null);
@@ -57,11 +54,6 @@
   });
   let overlayBaseUrl = $state('http://127.0.0.1:3877');
   let channelInput = $state('');
-  let searchQuery = $state('');
-  let searchInputEl = $state<HTMLInputElement | null>(null);
-  let searchWrapEl = $state<HTMLDivElement | null>(null);
-  let searchOpen = $state(false);
-  let searchActive = $state(0);
   let connecting = $state(false);
   let toastMessage = $state('');
   let toastKind = $state<'success' | 'error' | 'info'>('success');
@@ -71,7 +63,6 @@
   let disposed = false;
   const unsubs: Array<() => void> = [];
 
-  const searchResults = $derived(searchEntries(searchQuery));
   const ttsOn = $derived(Boolean(config?.tts.enabled) && !ttsStatus.muted);
   const alertsPaused = $derived(Boolean(config?.overlays.alertsPaused));
   const channelActive = $derived(
@@ -79,8 +70,7 @@
   );
 
   const navItems: Array<{ id: TabId; label: string; icon: IconName; keywords: string }> = [
-    { id: 'home', label: t('nav.home'), icon: 'home', keywords: 'inicio resumen panel home' },
-    { id: 'live', label: t('nav.live'), icon: 'radio', keywords: 'en vivo chat eventos feed' },
+    { id: 'live', label: t('nav.live'), icon: 'radio', keywords: 'en vivo chat eventos feed inicio' },
     { id: 'alerts', label: t('nav.alerts'), icon: 'bell', keywords: 'alertas sonidos follow sub kicks' },
     { id: 'tts', label: t('nav.tts'), icon: 'volume2', keywords: 'tts voz fish audio edge neural' },
     { id: 'chatbot', label: t('nav.chatbot'), icon: 'bot', keywords: 'chatbot comandos timers variables' },
@@ -201,7 +191,6 @@
 
   function navigateTo(page: string): void {
     const tabs: TabId[] = [
-      'home',
       'live',
       'alerts',
       'tts',
@@ -211,57 +200,6 @@
     ];
     if (tabs.includes(page as TabId)) {
       activeTab = page as TabId;
-    }
-  }
-
-  async function gotoSearchEntry(entry: SearchEntry): Promise<void> {
-    activeTab = entry.page;
-    searchQuery = '';
-    searchOpen = false;
-    searchInputEl?.blur();
-    await tick();
-    if (!entry.target) return;
-    const el = document.querySelector<HTMLElement>(`[data-search="${entry.target}"]`);
-    if (!el) return;
-    el.scrollIntoView({ block: 'center', behavior: 'smooth' });
-    el.classList.add('is-highlighted');
-    window.setTimeout(() => el.classList.remove('is-highlighted'), 1800);
-  }
-
-  function handleSearchSubmit(e: Event): void {
-    e.preventDefault();
-    const first = searchResults[0];
-    if (first) void gotoSearchEntry(first);
-  }
-
-  function handleSearchKeydown(e: KeyboardEvent): void {
-    if (e.key === 'Escape') {
-      searchOpen = false;
-      return;
-    }
-    if (!searchResults.length) return;
-    if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      searchActive = (searchActive + 1) % searchResults.length;
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      searchActive = (searchActive - 1 + searchResults.length) % searchResults.length;
-    } else if (e.key === 'Enter') {
-      e.preventDefault();
-      const entry = searchResults[searchActive] ?? searchResults[0];
-      if (entry) void gotoSearchEntry(entry);
-    }
-  }
-
-  function handleGlobalClick(e: MouseEvent): void {
-    if (!searchWrapEl) return;
-    if (!searchWrapEl.contains(e.target as Node)) searchOpen = false;
-  }
-
-  function handleGlobalKeydown(e: KeyboardEvent): void {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-      e.preventDefault();
-      searchInputEl?.focus();
     }
   }
 
@@ -281,8 +219,6 @@
   }
 
   onMount(async () => {
-    window.addEventListener('keydown', handleGlobalKeydown);
-    window.addEventListener('click', handleGlobalClick);
     try {
       const initial = await api.getBootState();
       if (disposed) return;
@@ -360,8 +296,6 @@
     disposed = true;
     if (toastTimer) clearTimeout(toastTimer);
     clearLocalTts();
-    window.removeEventListener('keydown', handleGlobalKeydown);
-    window.removeEventListener('click', handleGlobalClick);
     for (const off of unsubs) off();
   });
 </script>
@@ -488,7 +422,7 @@
       <button
         type="button"
         class="nav-item"
-        onclick={() => guide.show('inicio')}
+        onclick={() => guide.show('canal')}
       >
         <span class="nav-icon"><NavIcon name="book" size={18} /></span>
         <span>Guía</span>
@@ -514,56 +448,6 @@
     </div>
 
     <header class="topbar">
-      <div class="search-wrap" bind:this={searchWrapEl}>
-        <form onsubmit={handleSearchSubmit}>
-          <span class="search-icon"><NavIcon name="search" size={16} /></span>
-          <input
-            bind:this={searchInputEl}
-            class="input search-input"
-            class:has-query={searchQuery.trim().length > 0}
-            type="search"
-            role="combobox"
-            bind:value={searchQuery}
-            placeholder="Buscar ajustes…"
-            aria-label="Buscar ajustes"
-            aria-autocomplete="list"
-            aria-controls="search-results"
-            aria-expanded={searchOpen && searchQuery.trim().length > 0}
-            oninput={() => {
-              searchActive = 0;
-              searchOpen = true;
-            }}
-            onfocus={() => (searchOpen = true)}
-            onkeydown={handleSearchKeydown}
-          />
-          {#if !searchQuery.trim()}<span class="mono kbd-chip">Ctrl K</span>{/if}
-        </form>
-
-        {#if searchOpen && searchQuery.trim()}
-          <div class="search-results" id="search-results" role="listbox" aria-label="Resultados">
-            {#if searchResults.length === 0}
-              <p class="search-empty">
-                Sin coincidencias. Probá con <strong>voz</strong>, <strong>alertas</strong> u <strong>OBS</strong>.
-              </p>
-            {:else}
-              {#each searchResults as entry, i (entry.page + entry.label)}
-                <button
-                  type="button"
-                  class="search-result"
-                  class:is-active={i === searchActive}
-                  role="option"
-                  aria-selected={i === searchActive}
-                  onmouseenter={() => (searchActive = i)}
-                  onclick={() => gotoSearchEntry(entry)}
-                >
-                  <span class="sr-label">{entry.label}</span>
-                  <span class="sr-section">{entry.section}</span>
-                </button>
-              {/each}
-            {/if}
-          </div>
-        {/if}
-      </div>
 
       <div class="topbar-actions">
         <button
@@ -595,17 +479,16 @@
     <main class="content">
       {#if !config || !status || !boot}
         <div class="panel">Cargando KickFlip...</div>
-      {:else if activeTab === 'home'}
-        <HomeView
+      {:else if activeTab === 'live'}
+        <LiveView
           {config}
+          {events}
           {status}
           {labels}
           {overlayBaseUrl}
-          onNavigate={(tab) => (activeTab = tab)}
           onNotify={notify}
+          onNavigate={(tab) => (activeTab = tab)}
         />
-      {:else if activeTab === 'live'}
-        <LiveView {events} {status} onNotify={notify} onNavigate={(tab) => (activeTab = tab)} />
       {:else if activeTab === 'alerts'}
         <AlertsView {config} onSave={saveAlertsSection} onNotify={notify} />
       {:else if activeTab === 'tts'}
@@ -961,101 +844,6 @@
     flex-shrink: 0;
   }
 
-  .search-wrap {
-    position: relative;
-    flex: 1;
-    max-width: 460px;
-    display: flex;
-    align-items: center;
-  }
-
-  .search-wrap form {
-    position: relative;
-    display: flex;
-    align-items: center;
-    width: 100%;
-  }
-
-  .search-icon {
-    position: absolute;
-    left: 11px;
-    color: var(--text-secondary);
-    display: inline-flex;
-    pointer-events: none;
-  }
-
-  .search-input {
-    padding: 7px 66px 7px 34px;
-    font-size: var(--text-sm);
-  }
-
-  .search-input.has-query {
-    padding-right: 12px;
-  }
-
-  .kbd-chip {
-    position: absolute;
-    right: 8px;
-    padding: 2px 7px;
-    border-radius: var(--radius-sm);
-    background-color: var(--bg-elevated);
-    border: 1px solid var(--border-subtle);
-    font-size: 0.75rem;
-    color: var(--text-secondary);
-    pointer-events: none;
-  }
-
-  .search-results {
-    position: absolute;
-    top: calc(100% + 6px);
-    left: 0;
-    right: 0;
-    z-index: 70;
-    padding: 6px;
-    border-radius: var(--radius-md);
-    background-color: #111b0d;
-    border: 1px solid var(--border-strong);
-    box-shadow: 0 14px 34px rgba(0, 0, 0, 0.55);
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    max-height: 320px;
-    overflow-y: auto;
-  }
-
-  .search-result {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 8px 10px;
-    border-radius: var(--radius-sm);
-    text-align: left;
-    color: var(--text-primary);
-    font-size: var(--text-sm);
-  }
-
-  .search-result:hover,
-  .search-result.is-active {
-    background-color: var(--bg-elevated);
-  }
-
-  .sr-label {
-    font-weight: 600;
-  }
-
-  .sr-section {
-    font-size: 0.75rem;
-    color: var(--text-secondary);
-    flex-shrink: 0;
-  }
-
-  .search-empty {
-    padding: 10px;
-    margin: 0;
-    font-size: var(--text-sm);
-    color: var(--text-secondary);
-  }
 
   .toggle-btn {
     gap: 8px;
@@ -1082,6 +870,7 @@
     align-items: center;
     gap: 8px;
     flex-shrink: 0;
+    margin-left: auto;
   }
 
   .content {

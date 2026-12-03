@@ -1,25 +1,59 @@
 ﻿<script lang="ts">
   import { onDestroy, onMount } from 'svelte';
   import NavIcon from '../components/NavIcon.svelte';
-  import { api } from '../lib/api';
+  import { api, subscribe } from '../lib/api';
   import { emoteImageUrl, parseKickEmotes } from '../lib/emotes';
+  import { checkOverlayServer, overlayHealth } from '../lib/overlayHealth.svelte';
   import { t } from '../lib/i18n';
-  import type { EventKind, KickEvent, KickStatusSnapshot } from '../lib/types';
+  import type {
+    ActivityEntry,
+    AppConfig,
+    EventKind,
+    KickEvent,
+    KickStatusSnapshot,
+    LabelSnapshot
+  } from '../lib/types';
 
   interface Props {
+    config: AppConfig;
     events: KickEvent[];
     status: KickStatusSnapshot;
+    labels: LabelSnapshot;
+    overlayBaseUrl: string;
     onNotify: (msg: string, kind?: 'success' | 'error' | 'info') => void;
-    onNavigate: (tab: 'settings') => void;
+    onNavigate: (tab: 'settings' | 'overlays') => void;
   }
 
-  let { events, status, onNotify, onNavigate }: Props = $props();
-  let filter = $state<'all' | 'chat' | 'events'>('all');
+  let { config, events, status, labels, overlayBaseUrl, onNotify, onNavigate }: Props = $props();
+  let filter = $state<'all' | 'chat' | 'alerts' | 'activity'>('all');
   let chatDraft = $state('');
   let testing = $state(false);
   let testTimer: ReturnType<typeof setTimeout> | null = null;
   let testMenuOpen = $state(false);
   let testMenuEl = $state<HTMLDetailsElement | null>(null);
+  let activity = $state<ActivityEntry[]>([]);
+  let unsubscribeActivity: (() => void) | null = null;
+
+  const sceneUrl = $derived(
+    `${overlayBaseUrl}/scene?token=${encodeURIComponent(config.overlayToken)}`
+  );
+
+  async function loadActivity(): Promise<void> {
+    try {
+      activity = await api.listActivity(40);
+    } catch {
+      // El panel es informativo.
+    }
+  }
+
+  async function copyScene(): Promise<void> {
+    try {
+      await navigator.clipboard.writeText(sceneUrl);
+      onNotify('Enlace de la escena copiado');
+    } catch {
+      onNotify('No se pudo copiar el enlace', 'error');
+    }
+  }
 
   onMount(() => {
     const closeOnOutside = (event: MouseEvent) => {
@@ -28,7 +62,17 @@
       }
     };
     document.addEventListener('click', closeOnOutside);
-    return () => document.removeEventListener('click', closeOnOutside);
+    void loadActivity();
+    void checkOverlayServer(overlayBaseUrl);
+    void subscribe('kickflip:activity', (payload) => {
+      activity = [payload as ActivityEntry, ...activity].slice(0, 40);
+    }).then((unsub) => {
+      unsubscribeActivity = unsub;
+    });
+    return () => {
+      document.removeEventListener('click', closeOnOutside);
+      unsubscribeActivity?.();
+    };
   });
 
   onDestroy(() => {
@@ -42,7 +86,7 @@
     events.filter((ev) => {
       if (ev.kind === 'messageDeleted') return false;
       if (filter === 'chat') return ev.kind === 'chat';
-      if (filter === 'events') return ev.kind !== 'chat';
+      if (filter === 'alerts') return ev.kind !== 'chat';
       return true;
     })
   );
@@ -128,45 +172,99 @@
       <button type="button" aria-pressed={filter === 'chat'} onclick={() => (filter = 'chat')}>
         {t('live.filterChat')}
       </button>
-      <button type="button" aria-pressed={filter === 'events'} onclick={() => (filter = 'events')}>
+      <button type="button" aria-pressed={filter === 'alerts'} onclick={() => (filter = 'alerts')}>
         {t('live.filterEvents')}
+      </button>
+      <button
+        type="button"
+        aria-pressed={filter === 'activity'}
+        onclick={() => {
+          filter = 'activity';
+          void loadActivity();
+        }}
+      >
+        Actividad
       </button>
     </div>
   </div>
 
-  <div class="quick-bar panel">
-    <div class="quick-meta">
-      <strong>{status.channelSlug ? `@${status.channelSlug}` : 'Sin canal seleccionado'}</strong>
-      {#if status.title}
-        <span class="muted">{status.title} {status.category ? `· ${status.category}` : ''}</span>
-      {/if}
+  <div class="status-bar panel">
+    <div class="status-metrics">
+      <span class="metric">
+        <span class="muted">OAuth</span>
+        <strong class:is-ok={status.oauthConnected} class:is-bad={!status.oauthConnected}>
+          {status.oauthConnected ? `@${status.oauthUsername}` : 'sin autorizar'}
+        </strong>
+      </span>
+      <span class="metric">
+        <span class="muted">Servidor OBS</span>
+        <strong class:is-ok={overlayHealth.server === 'ok'} class:is-bad={overlayHealth.server === 'error'}>
+          {overlayHealth.server === 'ok' ? 'activo' : overlayHealth.server === 'error' ? 'sin respuesta' : 'comprobando'}
+        </strong>
+      </span>
+      <span class="metric">
+        <span class="muted">Espectadores</span>
+        <strong class="tabular">{status.isLive ? status.viewers : '—'}</strong>
+      </span>
+      <span class="metric">
+        <span class="muted">Seguidores</span>
+        <strong class="tabular">{Math.max(status.followers, labels.followers)}</strong>
+      </span>
     </div>
 
-    <details class="test-menu" bind:this={testMenuEl} bind:open={testMenuOpen}>
-      <summary class="btn btn-secondary">
-        <NavIcon name="play" size={14} />
-        Probar
-        <NavIcon name="chevronDown" size={14} />
-      </summary>
-      <div class="test-menu-list">
-        <button type="button" disabled={testing} onclick={() => quickTest('follow')}>
-          {t('live.testFollow')}
-        </button>
-        <button type="button" disabled={testing} onclick={() => quickTest('sub')}>
-          {t('live.testSub')}
-        </button>
-        <button type="button" disabled={testing} onclick={() => quickTest('kicks')}>
-          {t('live.testKicks')}
-        </button>
-        <button type="button" disabled={testing} onclick={() => quickTest('reward')}>
-          {t('live.testReward')}
-        </button>
-      </div>
-    </details>
+    <div class="quick-actions">
+      <button type="button" class="btn btn-secondary" disabled={testing} onclick={() => quickTest('follow')}>
+        Probar Follow
+      </button>
+      <button type="button" class="btn btn-secondary" disabled={testing} onclick={() => quickTest('kicks')}>
+        Probar Kicks
+      </button>
+      <button type="button" class="btn btn-primary" onclick={copyScene}>
+        Copiar escena OBS
+      </button>
+      <details class="test-menu" bind:this={testMenuEl} bind:open={testMenuOpen}>
+        <summary class="btn btn-ghost" aria-label="Más pruebas">
+          <NavIcon name="play" size={14} />
+          <NavIcon name="chevronDown" size={14} />
+        </summary>
+        <div class="test-menu-list">
+          <button type="button" disabled={testing} onclick={() => quickTest('sub')}>
+            {t('live.testSub')}
+          </button>
+          <button type="button" disabled={testing} onclick={() => quickTest('reward')}>
+            {t('live.testReward')}
+          </button>
+          <button type="button" onclick={() => onNavigate('overlays')}>Ver overlays</button>
+        </div>
+      </details>
+    </div>
   </div>
 
   <div class="feed panel">
-    {#if filteredEvents.length === 0}
+    {#if filter === 'activity'}
+      {#if activity.length === 0}
+        <div class="empty-state">
+          <span class="empty-icon"><NavIcon name="info" size={24} /></span>
+          <strong>Sin actividad registrada</strong>
+          <p class="muted">Los comandos y las alertas omitidas van a aparecer acá con su motivo.</p>
+        </div>
+      {:else}
+        <ul class="feed-list">
+          {#each activity as item (item.id)}
+            <li class="feed-row">
+              <div class="feed-main">
+                <span class="feed-kind">{item.category}</span>
+                <strong>{item.title}</strong>
+                <span class="muted">{item.detail}</span>
+              </div>
+              <span class="muted feed-time">
+                {new Date(item.at).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' })}
+              </span>
+            </li>
+          {/each}
+        </ul>
+      {/if}
+    {:else if filteredEvents.length === 0}
       <div class="empty-state">
         <span class="empty-icon"><NavIcon name="bell" size={24} /></span>
         <strong>Sin actividad todavía</strong>
@@ -270,7 +368,7 @@
     flex-wrap: wrap;
   }
 
-  .quick-bar {
+  .status-bar {
     display: flex;
     justify-content: space-between;
     align-items: center;
@@ -278,10 +376,37 @@
     flex-wrap: wrap;
   }
 
-  .quick-meta {
+  .status-metrics {
+    display: flex;
+    gap: 22px;
+    flex-wrap: wrap;
+  }
+
+  .metric {
     display: flex;
     flex-direction: column;
     gap: 2px;
+    font-size: var(--text-sm);
+  }
+
+  .metric strong.is-ok {
+    color: var(--accent-success, #53fc18);
+  }
+
+  .metric strong.is-bad {
+    color: var(--accent-warn, #ffb800);
+  }
+
+  .quick-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .feed-time {
+    font-size: 0.72rem;
+    flex-shrink: 0;
   }
 
   .test-menu {

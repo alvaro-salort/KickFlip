@@ -1,12 +1,8 @@
 ﻿<script lang="ts">
   import { onMount, untrack } from 'svelte';
   import { save as saveDialog } from '@tauri-apps/plugin-dialog';
-  import NavIcon from '../components/NavIcon.svelte';
-  import HelpTip from '../components/HelpTip.svelte';
-  import { api } from '../lib/api';
-  import { checkOverlayServer, overlayHealth, probeObs } from '../lib/overlayHealth.svelte';
-  import { uiMode } from '../lib/uiMode.svelte';
-  import { t } from '../lib/i18n';
+  import NavIcon from '../components/NavIcon.svelte';  import { api } from '../lib/api';
+  import { checkOverlayServer, overlayHealth, probeObs } from '../lib/overlayHealth.svelte';  import { t } from '../lib/i18n';
   import type {
     AppConfig,
     KickOAuthStatus,
@@ -215,11 +211,7 @@
   <div class="view-header">
     <div class="title-line">
       <h1>{t('settings.title')}</h1>
-      <HelpTip
-        text="Conectá tu cuenta de Kick para moderar y responder. Las copias de seguridad guardan toda la configuración en un archivo."
-        align="left" guideId="ajustes"
-      />
-    </div>
+          </div>
     <div class="header-actions">
       {#if savedFlash}
         <span class="save-ok">✓ Guardado</span>
@@ -419,20 +411,6 @@
     </div>
   </div>
 
-  <div class="panel preferences" data-search="ajustes-modo">
-    <div>
-      <strong>Modo simple</strong>
-      <p class="muted">Oculta las opciones avanzadas de todas las secciones.</p>
-    </div>
-    <label class="switch">
-      <input
-        type="checkbox"
-        checked={uiMode.simple}
-        onchange={(e) => (uiMode.simple = e.currentTarget.checked)}
-      />
-      <span>{uiMode.simple ? 'Activado' : 'Desactivado'}</span>
-    </label>
-  </div>
 </section>
 
 <style>
@@ -532,13 +510,6 @@
     margin: 0;
   }
 
-  .preferences {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-  }
-
   .diag {
     display: flex;
     flex-direction: column;
@@ -566,10 +537,6 @@
   .btn-sm {
     padding: 6px 10px;
     font-size: var(--text-sm);
-  }
-
-  .preferences p {
-    margin: 2px 0 0;
   }
 
   .visually-hidden {

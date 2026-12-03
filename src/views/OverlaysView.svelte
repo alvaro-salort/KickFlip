@@ -1,19 +1,13 @@
 ﻿<script lang="ts">
   import { onDestroy, onMount, untrack } from 'svelte';
   import { openUrl } from '@tauri-apps/plugin-opener';
-  import NavIcon from '../components/NavIcon.svelte';
-  import HelpTip from '../components/HelpTip.svelte';
-  import SaveBadge from '../components/SaveBadge.svelte';
+  import NavIcon from '../components/NavIcon.svelte';  import SaveBadge from '../components/SaveBadge.svelte';
   import PreviewState from '../components/PreviewState.svelte';
   import { api } from '../lib/api';
-  import { bindAutosave, createAutosave } from '../lib/autosave.svelte';
-  import { checklist } from '../lib/checklist.svelte';
-  import { overlayHealth, checkOverlayServer } from '../lib/overlayHealth.svelte';
-  import { uiMode } from '../lib/uiMode.svelte';
-  import { t } from '../lib/i18n';
+  import { bindAutosave, createAutosave } from '../lib/autosave.svelte';  import { overlayHealth, checkOverlayServer } from '../lib/overlayHealth.svelte';  import { t } from '../lib/i18n';
   import type { AppConfig, BrbOverlayConfig, OverlaysConfig } from '../lib/types';
 
-  type WidgetId = 'alerts' | 'chat' | 'brb';
+  type WidgetId = 'scene' | 'alerts' | 'chat' | 'brb';
 
   const DEFAULT_BRB: BrbOverlayConfig = {
     showTitle: true,
@@ -68,7 +62,7 @@
       };
     })
   );
-  let selectedId = $state<WidgetId>('alerts');
+  let selectedId = $state<WidgetId>('scene');
   let showUrlDetails = $state(false);
   let showObsHelp = $state(false);
   let previewKey = $state(0);
@@ -168,6 +162,15 @@
 
   const widgetCards = $derived([
     {
+      id: 'scene' as const,
+      name: 'Escena completa',
+      desc: 'Alertas + chat en una sola fuente',
+      obsSize: '1920×1080',
+      url: `${overlayBaseUrl}/scene?token=${tok}`,
+      path: '/scene',
+      testKind: null
+    },
+    {
       id: 'alerts' as const,
       name: t('overlays.alertsName'),
       desc: 'Muestra follows, subs y Kicks',
@@ -240,9 +243,7 @@
 
   async function copyUrl(url: string): Promise<void> {
     try {
-      await navigator.clipboard.writeText(url);
-      checklist.mark('obsCopied');
-      onNotify('URL copiada. Pegala en OBS como fuente de navegador.');
+      await navigator.clipboard.writeText(url);      onNotify('URL copiada. Pegala en OBS como fuente de navegador.');
     } catch (err) {
       onNotify(String(err), 'error');
     }
@@ -287,11 +288,7 @@
   <div class="view-header">
     <div class="title-line">
       <h1>{t('overlays.title')}</h1>
-      <HelpTip
-        text="Cada widget es una ventana que se agrega en OBS. Elegí uno, copiá su enlace y pegalo en una fuente de navegador."
-        align="left" guideId="widgets"
-      />
-    </div>
+          </div>
     <SaveBadge state={saver.state} />
   </div>
 
@@ -450,7 +447,44 @@
       {/if}
 
       <div class="widget-controls">
-        {#if selectedId === 'chat'}
+        {#if selectedId === 'scene'}
+          <div class="two-cols">
+            <div class="field">
+              <label class="switch">
+                <input type="checkbox" bind:checked={overlays.scene.showAlerts} />
+                <span>Mostrar alertas</span>
+              </label>
+              <span class="field-hint">Las alertas ocupan toda la escena para que el spray no se recorte.</span>
+            </div>
+            <label class="field">
+              <span class="muted">Posición de las alertas</span>
+              <select class="select" bind:value={overlays.scene.alertsPosition}>
+                <option value="top">Arriba</option>
+                <option value="center">Centro</option>
+              </select>
+              <span class="field-hint">Los avisos de arriba dejan libre el centro de la escena.</span>
+            </label>
+          </div>
+          <div class="two-cols">
+            <div class="field">
+              <label class="switch">
+                <input type="checkbox" bind:checked={overlays.scene.showChat} />
+                <span>Mostrar chat</span>
+              </label>
+              <span class="field-hint">Si lo apagás, el chat sigue cargado pero no se ve.</span>
+            </div>
+            <label class="field">
+              <span class="muted">Esquina del chat</span>
+              <select class="select" bind:value={overlays.scene.chatPosition}>
+                <option value="bottom-left">Abajo izquierda</option>
+                <option value="bottom-right">Abajo derecha</option>
+                <option value="top-left">Arriba izquierda</option>
+                <option value="top-right">Arriba derecha</option>
+              </select>
+              <span class="field-hint">Ubicación del chat dentro de la escena 1920×1080.</span>
+            </label>
+          </div>
+        {:else if selectedId === 'chat'}
           <div class="two-cols">
             <label class="field">
               <span class="muted">Tema de Chat</span>
@@ -636,7 +670,6 @@
         {/if}
 
         <div>
-          {#if !uiMode.simple}
             <button
               type="button"
               class="advanced-toggle"
@@ -653,7 +686,6 @@
                 <input class="input mono url-box" type="text" readonly value={activeWidget.url} />
               </div>
             {/if}
-          {/if}
         </div>
       </div>
     </div>

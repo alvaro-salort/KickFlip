@@ -1,13 +1,9 @@
 ﻿<script lang="ts">
   import { onDestroy, untrack } from 'svelte';
   import { open } from '@tauri-apps/plugin-dialog';
-  import NavIcon from '../components/NavIcon.svelte';
-  import HelpTip from '../components/HelpTip.svelte';
-  import SaveBadge from '../components/SaveBadge.svelte';
+  import NavIcon from '../components/NavIcon.svelte';  import SaveBadge from '../components/SaveBadge.svelte';
   import { api } from '../lib/api';
   import { bindAutosave, createAutosave } from '../lib/autosave.svelte';
-  import { checklist } from '../lib/checklist.svelte';
-  import { uiMode } from '../lib/uiMode.svelte';
   import { t } from '../lib/i18n';
   import type { AlertAnimation, AlertRule, AppConfig, EventKind } from '../lib/types';
 
@@ -214,9 +210,7 @@
         testing = false;
         return;
       }
-      await api.testAlertRule(selectedRule.id);
-      checklist.mark('alertTested');
-      onNotify('Alerta de prueba enviada al overlay');
+      await api.testAlertRule(selectedRule.id);      onNotify('Alerta de prueba enviada al overlay');
     } catch (err) {
       if (testTimer) {
         clearTimeout(testTimer);
@@ -260,11 +254,7 @@
   <div class="view-header">
     <div class="title-line">
       <h1>{t('alerts.title')}</h1>
-      <HelpTip
-        text="Cada regla define qué se ve y suena cuando pasa algo en tu canal. Empezá por una plantilla y cambiá solo el texto."
-        align="left" guideId="alertas"
-      />
-    </div>
+          </div>
     <SaveBadge state={saver.state} />
   </div>
 
@@ -368,7 +358,6 @@
               <option value="giftSub">Subs regaladas</option>
               <option value="kicks">Kicks</option>
               <option value="raid">Raid / Host</option>
-              <option value="reward">Canje de Puntos</option>
             </select>
             <span class="field-hint">
               El evento de Kick que dispara esta alerta.
@@ -423,12 +412,7 @@
           <div class="field" data-search="alertas-texto">
             <span class="muted label-with-help">
               Texto en pantalla
-              <HelpTip
-                text="Podés usar variables que se completan solas."
-                example={'{user} · {amount} · {message}'}
-                guideId="alertas"
-              />
-            </span>
+                          </span>
             <input
               class="input"
               type="text"
@@ -457,7 +441,6 @@
           </label>
           <p class="field-hint field-full">Cuando está activo, la alerta se lee y su sonido no suena para no duplicar audio.</p>
 
-          {#if !uiMode.simple}
             <div class="field-full">
               <button
                 type="button"
@@ -526,7 +509,6 @@
                 </div>
               {/if}
             </div>
-          {/if}
         </div>
       {:else}
         <div class="editor-empty">

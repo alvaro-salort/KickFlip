@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "KickFlip",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "identifier": "com.alvarosalort.kickflip",
   "build": {
     "beforeDevCommand": "npm run dev:web",

@@ -1,7 +1,7 @@
 import type { GuideId } from './guide';
 
 let open = $state(false);
-let active = $state<GuideId>('inicio');
+let active = $state<GuideId>('canal');
 
 export const guide = {
   get open(): boolean {
@@ -10,7 +10,7 @@ export const guide = {
   get active(): GuideId {
     return active;
   },
-  show(id: GuideId = 'inicio'): void {
+  show(id: GuideId = 'canal'): void {
     active = id;
     open = true;
   },

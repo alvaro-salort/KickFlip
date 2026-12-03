@@ -1,5 +1,42 @@
 # Changelog
 
+## [1.5.0] - 2026-12-03
+
+Esta versión nace de una decisión: **dejar de sumar features a las apuradas y tener una base estable**. La 1.4.0 acumuló música, automod, metas, etiquetas, sesiones legacy y varias formas de reproducir TTS. Cada cosa nueva multiplicaba los caminos posibles y hacía más difícil saber por qué un comando o una alerta no funcionaba. En la 1.5.0 recortamos todo lo que no fuera TTS, overlays o comandos, y arreglamos primero eso.
+
+### Agregado
+
+- **Escena única `/scene`**: una sola fuente 1920×1080 para OBS con alertas arriba y chat en la esquina. Se elige posición de alertas (arriba/centro), posición del chat (cuatro esquinas) y se puede ocultar cada parte sin recargar.
+- **Actividad dentro de En vivo**: pestaña con comandos respondidos, alertas omitidas con su motivo y errores de TTS.
+- **Guardado por secciones**: alertas, voz, comandos, overlays y red se guardan por separado. Ya no se pisan entre sí ni resetean contadores.
+
+### Corregido
+
+- **TTS una sola vez**: la voz se sintetiza siempre a MP3 y suena únicamente en la app de escritorio. Se eliminó la salida por overlay, Web Speech y el selector “dónde suena”, que eran la causa de audios duplicados y cortes al cambiar de escena.
+- **Comandos `!`**: el eco del propio bot ya no confunde al streamer; los comandos omitidos quedan registrados con el motivo (desactivado, rol, cooldown). Los roles se consultan solo cuando el comando los exige y el pipeline no se bloquea.
+- **Follows**: el primer sondeo no dispara un follow falso cuando el contador arranca en cero.
+- **Puente de Kick**: si falla la ventana que negocia el feed en vivo, se limpia la llamada pendiente.
+- **Alineación de alertas**: dentro de `/scene` respeta la posición elegida; suelta sigue centrada como siempre.
+- **Onboarding**: dejó de aparecer en cada inicio.
+
+### Cambiado
+
+- **Navegación a 5 secciones + Ajustes**: En vivo (Inicio + feed + chat), Voz TTS, Alertas, Overlays OBS y Comandos.
+- **Overlays OBS** ahora muestra la escena completa primero y deja `/alerts`, `/chat` y `/brb` como fuentes individuales.
+- **Guía recortada a tres temas**: conectar Kick, pegar `/scene` en OBS y configurar la voz con Fish Audio.
+- **Integración de requests con un `reqwest::Client` compartido** en OAuth y API oficial.
+
+### Eliminado
+
+- Música, SMTC, pedidos `!sr`, YouTube y el overlay de canción.
+- AutoMod, `!permit`, timeout/ban por WebView y sus registros.
+- Metas y etiquetas (`/goals`, `/labels`) y los archivos `.txt` para OBS.
+- Sesiones legacy de Kick por WebView: quedó solo OAuth oficial. El puente anti-Cloudflare se conserva intacto.
+- Respaldo Pusher; el feed en vivo usa Centrifugo.
+- Buscador Ctrl K, modo simple, onboarding y tooltips redundantes.
+
+> **Nota:** los `config.json` de la 1.4.0 cargan sin errores; las secciones eliminadas se ignoran y `webSpeech` pasa a Edge Neural.
+
 ## [1.4.0] - 2026-12-02
 
 ### Agregado

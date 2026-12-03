@@ -1,12 +1,8 @@
 ﻿<script lang="ts">
   import { onDestroy, untrack } from 'svelte';
-  import NavIcon from '../components/NavIcon.svelte';
-  import HelpTip from '../components/HelpTip.svelte';
-  import SaveBadge from '../components/SaveBadge.svelte';
+  import NavIcon from '../components/NavIcon.svelte';  import SaveBadge from '../components/SaveBadge.svelte';
   import { api } from '../lib/api';
-  import { bindAutosave, createAutosave } from '../lib/autosave.svelte';
-  import { uiMode } from '../lib/uiMode.svelte';
-  import { t } from '../lib/i18n';
+  import { bindAutosave, createAutosave } from '../lib/autosave.svelte';  import { t } from '../lib/i18n';
   import type { AppConfig, ChatCommand, ChatRole, ChatTimer, ChatbotConfig } from '../lib/types';
 
   interface Props {
@@ -192,11 +188,7 @@
   <div class="view-header">
     <div class="title-line">
       <h1>{t('chatbot.title')}</h1>
-      <HelpTip
-        text="El chatbot responde en el chat cuando alguien escribe un comando, y puede mandar anuncios cada cierto tiempo."
-        align="left" guideId="chatbot"
-      />
-    </div>
+          </div>
     <SaveBadge state={saver.state} />
   </div>
 
@@ -290,7 +282,6 @@
                   {/each}
                 </select>
 
-                {#if !uiMode.simple}
                   <button
                     type="button"
                     class="btn btn-ghost adv-btn"
@@ -302,14 +293,13 @@
                       <NavIcon name="chevronDown" size={15} />
                     </span>
                   </button>
-                {/if}
 
                 <button type="button" class="btn btn-danger" onclick={() => removeCommand(cmd.id)}>
                   Borrar
                 </button>
               </div>
 
-              {#if !uiMode.simple && expandedCmdId === cmd.id}
+              {#if expandedCmdId === cmd.id}
                 <div class="advanced-box adv-nested">
                   <div class="adv-grid-4">
                     <label class="field">
@@ -433,7 +423,6 @@
                     <option value={v.token}>{v.token}</option>
                   {/each}
                 </select>
-                {#if !uiMode.simple}
                   <button
                     type="button"
                     class="btn btn-ghost adv-btn"
@@ -445,13 +434,12 @@
                       <NavIcon name="chevronDown" size={15} />
                     </span>
                   </button>
-                {/if}
                 <button type="button" class="btn btn-danger" onclick={() => removeTimer(timer.id)}>
                   Borrar
                 </button>
               </div>
 
-              {#if !uiMode.simple && expandedTimerId === timer.id}
+              {#if expandedTimerId === timer.id}
                 <div class="advanced-box adv-nested">
                   <div class="adv-grid-2">
                     <label class="field">
