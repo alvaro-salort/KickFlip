@@ -48,7 +48,6 @@ pub enum CommandResult {
     NotACommand,
     Skipped { trigger: String, reason: &'static str },
     Reply { trigger: String, text: String },
-    PermitUser { username: String, seconds: u64 },
 }
 
 pub struct Chatbot {
@@ -99,13 +98,6 @@ impl Chatbot {
             Some((head, rest)) => (head.to_lowercase(), rest.trim()),
             None => (trimmed.to_lowercase(), ""),
         };
-
-        if trigger == "!permit" && event.user.has_at_least(crate::events::ChatRole::Moderator) {
-            return match parse_permit_command(args) {
-                Some((username, seconds)) => CommandResult::PermitUser { username, seconds },
-                None => CommandResult::NotACommand,
-            };
-        }
 
         let now = Instant::now();
         let Some(cmd_idx) = cfg.commands.iter().position(|cmd| matches_command(cmd, &trigger))
@@ -212,20 +204,6 @@ impl Chatbot {
             self.user_cooldowns.insert(key, now);
         }
     }
-}
-
-fn parse_permit_command(args: &str) -> Option<(String, u64)> {
-    let mut parts = args.split_whitespace();
-    let target = parts.next()?.trim_start_matches('@').to_string();
-    if target.is_empty() {
-        return None;
-    }
-    let secs = parts
-        .next()
-        .and_then(|s| s.parse::<u64>().ok())
-        .unwrap_or(60)
-        .clamp(10, 600);
-    Some((target, secs))
 }
 
 pub fn matches_command(cmd: &ChatCommand, trigger_lower: &str) -> bool {

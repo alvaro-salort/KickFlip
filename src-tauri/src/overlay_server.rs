@@ -1,6 +1,5 @@
 use crate::config::{AppConfig, OverlaysConfig};
 use crate::error::{AppError, AppResult};
-use crate::events::LabelSnapshot;
 use axum::body::{Body, Bytes};
 use axum::extract::ws::{Message, WebSocket};
 use axum::extract::{Path as AxumPath, Query, State, WebSocketUpgrade};
@@ -26,33 +25,14 @@ const MAX_PORT_TRIES: u16 = 20;
 const MAX_TTS_AUDIO_ITEMS: usize = 64;
 const WS_CHANNEL_CAP: usize = 256;
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct NowPlayingState {
-    pub active: bool,
-    pub title: String,
-    pub artist: String,
-    pub album: String,
-    pub source: String,
-    pub requested_by: String,
-    pub is_playing: bool,
-    pub has_cover: bool,
-    pub duration_secs: u64,
-    pub cover_url: String,
-}
-
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct HelloSnapshot {
     #[serde(rename = "type")]
     msg_type: &'static str,
     overlays: OverlaysConfig,
-    labels: LabelSnapshot,
-    now_playing: NowPlayingState,
     alerts_paused: bool,
 }
-
-pub type CoverImage = (String, Vec<u8>);
 
 #[derive(Clone)]
 pub struct BroadcastMsg {
@@ -68,9 +48,6 @@ pub struct OverlayState {
     pub media_dir: PathBuf,
     pub tx: broadcast::Sender<BroadcastMsg>,
     pub overlays_cfg: Arc<RwLock<OverlaysConfig>>,
-    pub labels: Arc<RwLock<LabelSnapshot>>,
-    pub now_playing: Arc<RwLock<NowPlayingState>>,
-    pub cover_bytes: Arc<RwLock<Option<CoverImage>>>,
     pub tts_audio: Arc<RwLock<TtsAudioStore>>,
 }
 
@@ -127,9 +104,6 @@ impl OverlayServer {
             media_dir,
             tx,
             overlays_cfg: Arc::new(RwLock::new(config.overlays.clone())),
-            labels: Arc::new(RwLock::new(LabelSnapshot::default())),
-            now_playing: Arc::new(RwLock::new(NowPlayingState::default())),
-            cover_bytes: Arc::new(RwLock::new(None)),
             tts_audio: Arc::new(RwLock::new(TtsAudioStore::default())),
         };
 
@@ -203,42 +177,6 @@ impl OverlayServer {
         }));
     }
 
-    pub async fn sync_labels(&self, labels: LabelSnapshot) {
-        {
-            let mut guard = self.state.labels.write().await;
-            *guard = labels.clone();
-        }
-        self.broadcast_to(
-            "labels",
-            &serde_json::json!({
-                "type": "labels",
-                "labels": labels,
-            }),
-        );
-    }
-
-    pub async fn sync_now_playing(
-        &self,
-        now_playing: NowPlayingState,
-        cover: Option<(String, Vec<u8>)>,
-    ) {
-        {
-            let mut cover_guard = self.state.cover_bytes.write().await;
-            *cover_guard = cover;
-        }
-        {
-            let mut np_guard = self.state.now_playing.write().await;
-            *np_guard = now_playing.clone();
-        }
-        self.broadcast_to(
-            "nowplaying",
-            &serde_json::json!({
-                "type": "nowPlaying",
-                "nowPlaying": now_playing,
-            }),
-        );
-    }
-
     pub async fn store_tts_audio(&self, id: String, bytes: Vec<u8>) -> String {
         {
             let mut guard = self.state.tts_audio.write().await;
@@ -270,15 +208,11 @@ pub fn build_router(state: OverlayState) -> Router {
         .route("/ws", get(ws_handler))
         .route("/alerts", get(serve_alerts_html))
         .route("/chat", get(serve_chat_html))
-        .route("/goals", get(serve_goals_html))
-        .route("/labels", get(serve_labels_html))
-        .route("/nowplaying", get(serve_nowplaying_html))
         .route("/brb", get(serve_brb_html))
         .route("/assets/{file}", get(serve_overlay_asset))
         .route("/sounds/{file}", get(serve_sound_file))
         .route("/media/{file}", get(serve_media_file))
         .route("/api/tts/{id}", get(serve_tts_audio))
-        .route("/api/music/cover", get(serve_music_cover))
         .with_state(state)
 }
 
@@ -327,14 +261,10 @@ async fn handle_ws_client(socket: WebSocket, state: OverlayState, widget: Option
     let (mut sender, mut receiver) = socket.split();
     let hello = {
         let overlays = state.overlays_cfg.read().await.clone();
-        let labels = state.labels.read().await.clone();
-        let now_playing = state.now_playing.read().await.clone();
         HelloSnapshot {
             msg_type: "hello",
             alerts_paused: overlays.alerts_paused,
             overlays,
-            labels,
-            now_playing,
         }
     };
 
@@ -376,14 +306,10 @@ async fn handle_ws_client(socket: WebSocket, state: OverlayState, widget: Option
                         // Re-sync current snapshot when an OBS client lags behind a chat burst
                         let hello = {
                             let overlays = state.overlays_cfg.read().await.clone();
-                            let labels = state.labels.read().await.clone();
-                            let now_playing = state.now_playing.read().await.clone();
                             HelloSnapshot {
                                 msg_type: "hello",
                                 alerts_paused: overlays.alerts_paused,
                                 overlays,
-                                labels,
-                                now_playing,
                             }
                         };
                         if let Ok(text) = serde_json::to_string(&hello) {
@@ -430,27 +356,6 @@ async fn serve_chat_html(
     State(state): State<OverlayState>,
 ) -> Response {
     serve_overlay_page(&state, &query, "chat.html").await
-}
-
-async fn serve_goals_html(
-    Query(query): Query<TokenQuery>,
-    State(state): State<OverlayState>,
-) -> Response {
-    serve_overlay_page(&state, &query, "goals.html").await
-}
-
-async fn serve_labels_html(
-    Query(query): Query<TokenQuery>,
-    State(state): State<OverlayState>,
-) -> Response {
-    serve_overlay_page(&state, &query, "labels.html").await
-}
-
-async fn serve_nowplaying_html(
-    Query(query): Query<TokenQuery>,
-    State(state): State<OverlayState>,
-) -> Response {
-    serve_overlay_page(&state, &query, "nowplaying.html").await
 }
 
 async fn serve_brb_html(
@@ -540,28 +445,6 @@ async fn serve_tts_audio(
                 (header::CACHE_CONTROL, "no-store"),
             ],
             data,
-        )
-            .into_response(),
-        None => StatusCode::NOT_FOUND.into_response(),
-    }
-}
-
-async fn serve_music_cover(
-    Query(query): Query<TokenQuery>,
-    State(state): State<OverlayState>,
-) -> Response {
-    if let Err(code) = authorize(&state, &query).await {
-        return code.into_response();
-    }
-    let cover = state.cover_bytes.read().await.clone();
-    match cover {
-        Some((mime, bytes)) => (
-            StatusCode::OK,
-            [
-                (header::CONTENT_TYPE, mime.as_str()),
-                (header::CACHE_CONTROL, "no-store"),
-            ],
-            bytes,
         )
             .into_response(),
         None => StatusCode::NOT_FOUND.into_response(),
@@ -706,9 +589,6 @@ mod tests {
             media_dir: root.join("media"),
             tx,
             overlays_cfg: Arc::new(RwLock::new(OverlaysConfig::default())),
-            labels: Arc::new(RwLock::new(LabelSnapshot::default())),
-            now_playing: Arc::new(RwLock::new(NowPlayingState::default())),
-            cover_bytes: Arc::new(RwLock::new(None)),
             tts_audio: Arc::new(RwLock::new(TtsAudioStore::default())),
         }
     }

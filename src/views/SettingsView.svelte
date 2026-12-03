@@ -11,7 +11,6 @@
     AppConfig,
     KickOAuthStatus,
     KickStatusSnapshot,
-    SessionKind,
     UpdateAvailableEvent,
     UpdateCheckResult
   } from '../lib/types';
@@ -39,8 +38,6 @@
   }: Props = $props();
   let draft = $state<AppConfig>(untrack(() => $state.snapshot(config)));
   let fileInput = $state<HTMLInputElement | null>(null);
-  let showBrowserLogin = $state(false);
-  let showBot = $state(false);
   let showAdvanced = $state(false);
   let checkingUpdate = $state(false);
   let installingUpdate = $state(false);
@@ -58,10 +55,7 @@
 
   const overlayUrl = $derived(overlayBaseUrl);
 
-  const dirty = $derived(
-    draft.overlayPort !== config.overlayPort ||
-      draft.writeLabelFiles !== config.writeLabelFiles
-  );
+  const dirty = $derived(draft.overlayPort !== config.overlayPort);
 
   async function refreshOauth(): Promise<void> {
     try {
@@ -158,8 +152,7 @@
     const latest = $state.snapshot(config);
     const ok = await onSave({
       ...latest,
-      overlayPort: port,
-      writeLabelFiles: draft.writeLabelFiles
+      overlayPort: port
     });
     saving = false;
     if (ok) {
@@ -168,44 +161,6 @@
       if (portChanged) {
         onNotify('Puerto actualizado. Reiniciá KickFlip para aplicarlo.', 'info');
       }
-    }
-  }
-
-  async function openLogin(kind: SessionKind): Promise<void> {
-    try {
-      await api.openKickLogin(kind);
-      onNotify('Iniciá sesión en la ventana de Kick y volvé a esta pantalla.', 'info');
-    } catch (err) {
-      onNotify(String(err), 'error');
-    }
-  }
-
-  async function checkSession(kind: SessionKind): Promise<void> {
-    try {
-      const session = await api.refreshKickSession(kind);
-      const next = $state.snapshot(status);
-      if (kind === 'streamer') next.streamerSession = session;
-      else next.botSession = session;
-      onUpdateStatus(next);
-      onNotify(
-        session.loggedIn ? `Sesión detectada: @${session.username}` : 'Todavía no hay sesión iniciada',
-        session.loggedIn ? 'success' : 'error'
-      );
-    } catch (err) {
-      onNotify(String(err), 'error');
-    }
-  }
-
-  async function logout(kind: SessionKind): Promise<void> {
-    try {
-      await api.logoutKickSession(kind);
-      const next = $state.snapshot(status);
-      if (kind === 'streamer') next.streamerSession = { loggedIn: false, username: '' };
-      else next.botSession = { loggedIn: false, username: '' };
-      onUpdateStatus(next);
-      onNotify('Sesión cerrada');
-    } catch (err) {
-      onNotify(String(err), 'error');
     }
   }
 
@@ -281,7 +236,7 @@
     </div>
   </div>
 
-  <div class="grid-two" class:is-expanded={showAdvanced || showBrowserLogin || showBot}>
+  <div class="grid-two" class:is-expanded={showAdvanced}>
     <div class="panel stack" data-search="ajustes-cuenta">
       <h2>Cuentas de Kick</h2>
 
@@ -316,99 +271,9 @@
       <div class="session-current">
         <span class="muted">Sesión principal:</span>
         <strong>
-          {status.streamerSession.loggedIn
-            ? `@${status.streamerSession.username}`
-            : status.oauthConnected
-              ? `@${status.oauthUsername} (OAuth)`
-              : 'sin iniciar sesión'}
+          {status.oauthConnected ? `@${status.oauthUsername} (OAuth)` : 'sin iniciar sesión'}
         </strong>
-        {#if status.botSession.loggedIn}
-          <span class="muted">· Bot @{status.botSession.username}</span>
-        {/if}
       </div>
-
-      <button
-        type="button"
-        class="advanced-toggle"
-        class:is-open={showBrowserLogin}
-        aria-expanded={showBrowserLogin}
-        onclick={() => (showBrowserLogin = !showBrowserLogin)}
-      >
-        <span class="chev"><NavIcon name="chevronDown" size={16} /></span>
-        <span>Usar inicio de sesión del navegador</span>
-      </button>
-
-      {#if showBrowserLogin}
-        <div class="advanced-box">
-          <p class="muted hint-xs">
-            Abre una ventana de Kick. Después de entrar, volvé y comprobá la sesión.
-          </p>
-          <div class="session-box">
-            <div>
-              <strong>{t('settings.streamerSession')}</strong>
-              <div class="muted">
-                {status.streamerSession.loggedIn
-                  ? `Conectado como @${status.streamerSession.username}`
-                  : status.oauthConnected
-                    ? `Autorizado como @${status.oauthUsername} (OAuth)`
-                    : 'Sin iniciar sesión'}
-              </div>
-            </div>
-            <div class="inline-row">
-              <button type="button" class="btn btn-secondary" onclick={() => openLogin('streamer')}>
-                {t('settings.loginKick')}
-              </button>
-              <button type="button" class="btn btn-secondary" onclick={() => checkSession('streamer')}>
-                Comprobar sesión
-              </button>
-              {#if status.streamerSession.loggedIn}
-                <button type="button" class="btn btn-danger" onclick={() => logout('streamer')}>
-                  {t('settings.logoutKick')}
-                </button>
-              {/if}
-            </div>
-          </div>
-        </div>
-      {/if}
-
-      <button
-        type="button"
-        class="advanced-toggle"
-        class:is-open={showBot}
-        aria-expanded={showBot}
-        onclick={() => (showBot = !showBot)}
-      >
-        <span class="chev"><NavIcon name="chevronDown" size={16} /></span>
-        <span>Usar una cuenta bot para responder (opcional)</span>
-      </button>
-
-      {#if showBot}
-        <div class="advanced-box">
-          <div class="session-box">
-            <div>
-              <strong>{t('settings.botSession')}</strong>
-              <div class="muted">
-                {status.botSession.loggedIn
-                  ? `Bot activo como @${status.botSession.username}`
-                  : 'Opcional (sin configurar)'}
-              </div>
-            </div>
-            <div class="inline-row">
-              <button type="button" class="btn btn-secondary" onclick={() => openLogin('bot')}>
-                {t('settings.loginKick')}
-              </button>
-              <button type="button" class="btn btn-secondary" onclick={() => checkSession('bot')}>
-                Comprobar sesión
-              </button>
-              {#if status.botSession.loggedIn}
-                <button type="button" class="btn btn-danger" onclick={() => logout('bot')}>
-                  {t('settings.logoutKick')}
-                </button>
-              {/if}
-            </div>
-          </div>
-        </div>
-      {/if}
     </div>
 
     <div class="panel stack" data-search="ajustes-respaldo">
@@ -548,15 +413,6 @@
               </p>
             </div>
 
-            <div class="toggle-group">
-              <label class="switch">
-                <input type="checkbox" bind:checked={draft.writeLabelFiles} />
-                <span>Exportar archivos .txt para OBS</span>
-              </label>
-              <p class="muted hint-xs">
-                Guarda el último seguidor y los viewers en archivos de texto, para fuentes de texto de OBS.
-              </p>
-            </div>
           </div>
         {/if}
       </div>
@@ -665,8 +521,7 @@
     gap: 10px;
   }
 
-  .field,
-  .toggle-group {
+  .field {
     display: flex;
     flex-direction: column;
     gap: 6px;

@@ -15,8 +15,6 @@
     KickEvent,
     KickStatusSnapshot,
     LabelSnapshot,
-    ModLogEntry,
-    MusicSnapshot,
     TtsPlayPayload,
     TtsStatus,
     UpdateAvailableEvent
@@ -27,9 +25,7 @@
   import AlertsView from './views/AlertsView.svelte';
   import TtsView from './views/TtsView.svelte';
   import ChatbotView from './views/ChatbotView.svelte';
-  import AutomodView from './views/AutomodView.svelte';
   import OverlaysView from './views/OverlaysView.svelte';
-  import MusicView from './views/MusicView.svelte';
   import SettingsView from './views/SettingsView.svelte';
 
   type TabId =
@@ -38,9 +34,7 @@
     | 'alerts'
     | 'tts'
     | 'chatbot'
-    | 'automod'
     | 'overlays'
-    | 'music'
     | 'settings';
 
   let activeTab = $state<TabId>('home');
@@ -49,8 +43,6 @@
   let status = $state<KickStatusSnapshot | null>(null);
   let events = $state<KickEvent[]>([]);
   let ttsStatus = $state<TtsStatus>({ muted: false, queue: [] });
-  let music = $state<MusicSnapshot | null>(null);
-  let modLogs = $state<ModLogEntry[]>([]);
   let labels = $state<LabelSnapshot>({
     latestFollower: '',
     latestSub: '',
@@ -61,8 +53,7 @@
     followers: 0,
     subsSession: 0,
     kicksSession: 0,
-    uptimeText: '0m',
-    nowPlaying: ''
+    uptimeText: '0m'
   });
   let overlayBaseUrl = $state('http://127.0.0.1:3877');
   let channelInput = $state('');
@@ -77,12 +68,9 @@
   let pendingUpdate = $state<UpdateAvailableEvent | null>(null);
   let installingUpdate = $state(false);
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
-  let ytIframeEl = $state<HTMLIFrameElement | null>(null);
-  let lastYtEndedKey = '';
   let disposed = false;
   const unsubs: Array<() => void> = [];
 
-  const activeYtVideoId = $derived(music?.currentRequest?.videoId ?? '');
   const searchResults = $derived(searchEntries(searchQuery));
   const ttsOn = $derived(Boolean(config?.tts.enabled) && !ttsStatus.muted);
   const alertsPaused = $derived(Boolean(config?.overlays.alertsPaused));
@@ -90,72 +78,13 @@
     status?.state === 'connected' || status?.state === 'connecting' || status?.state === 'reconnecting'
   );
 
-  function postYtCommand(func: string, args: unknown[] = []): void {
-    ytIframeEl?.contentWindow?.postMessage(
-      JSON.stringify({ event: 'command', func, args }),
-      'https://www.youtube.com'
-    );
-  }
-
-  function handleYtLoad(): void {
-    ytIframeEl?.contentWindow?.postMessage(
-      JSON.stringify({ event: 'listening', id: 1 }),
-      'https://www.youtube.com'
-    );
-    const vol = Math.max(0, Math.min(100, config?.music.volume ?? 65));
-    postYtCommand('setVolume', [vol]);
-    postYtCommand(music?.requestPlaying ? 'playVideo' : 'pauseVideo');
-  }
-
-  function handleYtMessage(ev: MessageEvent): void {
-    if (ev.origin !== 'https://www.youtube.com' || typeof ev.data !== 'string') return;
-    let payload: { event?: string; info?: { playerState?: number } };
-    try {
-      payload = JSON.parse(ev.data);
-    } catch {
-      return;
-    }
-    if (payload.event === 'onReady') {
-      const vol = Math.max(0, Math.min(100, config?.music.volume ?? 65));
-      postYtCommand('setVolume', [vol]);
-      return;
-    }
-    if (payload.event === 'infoDelivery' && payload.info?.playerState === 0) {
-      const trackKey = `${music?.currentRequest?.id ?? ''}:${activeYtVideoId}`;
-      if (!trackKey || lastYtEndedKey === trackKey) return;
-      lastYtEndedKey = trackKey;
-      api
-        .skipMusicTrack()
-        .then((nextMusic) => {
-          music = nextMusic;
-        })
-        .catch(() => {});
-    }
-  }
-
-  $effect(() => {
-    const vol = config?.music.volume;
-    if (vol != null && activeYtVideoId) {
-      postYtCommand('setVolume', [Math.max(0, Math.min(100, vol))]);
-    }
-  });
-
-  $effect(() => {
-    const playing = music?.requestPlaying;
-    if (playing != null && ytIframeEl) {
-      postYtCommand(playing ? 'playVideo' : 'pauseVideo');
-    }
-  });
-
   const navItems: Array<{ id: TabId; label: string; icon: IconName; keywords: string }> = [
     { id: 'home', label: t('nav.home'), icon: 'home', keywords: 'inicio resumen panel home' },
     { id: 'live', label: t('nav.live'), icon: 'radio', keywords: 'en vivo chat eventos feed' },
     { id: 'alerts', label: t('nav.alerts'), icon: 'bell', keywords: 'alertas sonidos follow sub kicks' },
     { id: 'tts', label: t('nav.tts'), icon: 'volume2', keywords: 'tts voz fish audio edge neural' },
     { id: 'chatbot', label: t('nav.chatbot'), icon: 'bot', keywords: 'chatbot comandos timers variables' },
-    { id: 'automod', label: t('nav.automod'), icon: 'shield', keywords: 'automod moderacion links spam palabras' },
-    { id: 'overlays', label: t('nav.overlays'), icon: 'layers', keywords: 'obs overlays widgets metas labels' },
-    { id: 'music', label: t('nav.music'), icon: 'music', keywords: 'musica smtc spotify song request sr' }
+    { id: 'overlays', label: t('nav.overlays'), icon: 'layers', keywords: 'obs overlays widgets alertas chat brb' }
   ];
 
   function notify(msg: string, kind: 'success' | 'error' | 'info' = 'success'): void {
@@ -267,9 +196,7 @@
       'alerts',
       'tts',
       'chatbot',
-      'automod',
       'overlays',
-      'music',
       'settings'
     ];
     if (tabs.includes(page as TabId)) {
@@ -345,7 +272,6 @@
 
   onMount(async () => {
     window.addEventListener('keydown', handleGlobalKeydown);
-    window.addEventListener('message', handleYtMessage);
     window.addEventListener('click', handleGlobalClick);
     try {
       const initial = await api.getBootState();
@@ -357,8 +283,6 @@
       events = initial.recentEvents;
       ttsStatus = initial.ttsStatus;
       setLocalTtsMuted(initial.ttsStatus.muted);
-      music = initial.music;
-      modLogs = initial.modLogs;
       labels = initial.labels;
       overlayBaseUrl = initial.overlayBaseUrl;
 
@@ -407,12 +331,6 @@
           const msg = (payload as { message?: string })?.message;
           notify(msg ? `Chatbot: ${msg}` : 'Chatbot: no se pudo responder en el chat', 'error');
         }),
-        subscribe('kickflip:music', (payload) => {
-          music = payload as MusicSnapshot;
-        }),
-        subscribe('kickflip:automod', (payload) => {
-          modLogs = payload as ModLogEntry[];
-        }),
         subscribe('kickflip:update-available', (payload) => {
           pendingUpdate = payload as UpdateAvailableEvent;
         })
@@ -433,7 +351,6 @@
     if (toastTimer) clearTimeout(toastTimer);
     clearLocalTts();
     window.removeEventListener('keydown', handleGlobalKeydown);
-    window.removeEventListener('message', handleYtMessage);
     window.removeEventListener('click', handleGlobalClick);
     for (const off of unsubs) off();
   });
@@ -673,7 +590,6 @@
           {config}
           {status}
           {labels}
-          {music}
           {overlayBaseUrl}
           onNavigate={(tab) => (activeTab = tab)}
           onNotify={notify}
@@ -686,8 +602,6 @@
         <TtsView {config} {ttsStatus} onSave={saveConfig} onNotify={notify} />
       {:else if activeTab === 'chatbot'}
         <ChatbotView {config} onSave={saveConfig} onNotify={notify} />
-      {:else if activeTab === 'automod'}
-        <AutomodView {config} {modLogs} onSave={saveConfig} />
       {:else if activeTab === 'overlays'}
         <OverlaysView
           {config}
@@ -696,8 +610,6 @@
           onNotify={notify}
           onNavigate={(tab) => (activeTab = tab)}
         />
-      {:else if activeTab === 'music'}
-        <MusicView {config} {music} onSave={saveConfig} onUpdateMusic={(m) => (music = m)} onNotify={notify} />
       {:else if activeTab === 'settings'}
         <SettingsView
           {config}
@@ -715,17 +627,6 @@
       {/if}
     </main>
   </div>
-
-  {#if activeYtVideoId}
-    <iframe
-      bind:this={ytIframeEl}
-      class="yt-bg-player"
-      title="Reproductor Song Request"
-      src={`https://www.youtube.com/embed/${activeYtVideoId}?autoplay=1&enablejsapi=1`}
-      allow="autoplay; encrypted-media"
-      onload={handleYtLoad}
-    ></iframe>
-  {/if}
 
   {#if toastMessage}
     <div
@@ -1048,17 +949,6 @@
     justify-content: space-between;
     gap: 16px;
     flex-shrink: 0;
-  }
-
-  .yt-bg-player {
-    position: fixed;
-    width: 1px;
-    height: 1px;
-    bottom: 0;
-    right: 0;
-    opacity: 0;
-    pointer-events: none;
-    border: 0;
   }
 
   .search-wrap {

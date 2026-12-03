@@ -4,9 +4,7 @@ export type SearchPage =
   | 'alerts'
   | 'tts'
   | 'chatbot'
-  | 'automod'
   | 'overlays'
-  | 'music'
   | 'settings';
 
 export interface SearchEntry {
@@ -32,13 +30,8 @@ export const SEARCH_INDEX: SearchEntry[] = [
   { page: 'tts', section: 'Voz TTS', label: 'Cuándo leer', target: 'voz-cuando', keywords: 'cuando leer comando kicks canje' },
   { page: 'chatbot', section: 'Chatbot', label: 'Comandos', target: 'chatbot-comandos', keywords: 'comando respuesta bot' },
   { page: 'chatbot', section: 'Chatbot', label: 'Timers', target: 'chatbot-timers', keywords: 'timer anuncio automatico' },
-  { page: 'automod', section: 'Automod', label: 'Modo de protección', target: 'automod-modo', keywords: 'automod moderacion filtros modo' },
-  { page: 'automod', section: 'Automod', label: 'Palabras prohibidas', target: 'automod-palabras', keywords: 'palabras prohibidas insultos' },
-  { page: 'automod', section: 'Automod', label: 'Probar un mensaje', target: 'automod-probar', keywords: 'probar mensaje filtro' },
-  { page: 'overlays', section: 'Widgets OBS', label: 'Elegir un widget', target: 'widgets-lista', keywords: 'widget overlay obs alertas chat metas' },
+  { page: 'overlays', section: 'Widgets OBS', label: 'Elegir un widget', target: 'widgets-lista', keywords: 'widget overlay obs alertas chat brb' },
   { page: 'overlays', section: 'Widgets OBS', label: 'Copiar enlace para OBS', target: 'widgets-copiar', keywords: 'copiar url obs enlace' },
-  { page: 'music', section: 'Música', label: 'Pedidos por chat', target: 'musica-pedidos', keywords: 'musica cancion sr pedido' },
-  { page: 'music', section: 'Música', label: 'Mostrar lo que suena en tu PC', target: 'musica-smtc', keywords: 'smtc spotify detectar' },
   { page: 'settings', section: 'Ajustes', label: 'Conectar Kick', target: 'ajustes-cuenta', keywords: 'conectar cuenta kick sesion login oauth' },
   { page: 'settings', section: 'Ajustes', label: 'Copia de seguridad', target: 'ajustes-respaldo', keywords: 'backup respaldo importar exportar archivo' },
   { page: 'settings', section: 'Ajustes', label: 'Modo simple', target: 'ajustes-modo', keywords: 'simple avanzado opciones' },

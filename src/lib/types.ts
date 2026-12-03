@@ -6,7 +6,6 @@ export type EventKind =
   | 'kicks'
   | 'raid'
   | 'reward'
-  | 'poll'
   | 'messageDeleted'
   | 'modAction'
   | 'streamStatus';
@@ -31,8 +30,6 @@ export type ConnectionState =
 export type AlertAnimation = 'slideKick' | 'popSticker' | 'glitchFlip';
 export type TtsProvider = 'edgeNeural' | 'fishAudio';
 export type TtsTriggerMode = 'commandOnly' | 'allChat' | 'kicksMin' | 'rewardMatch';
-export type ModActionKind = 'delete' | 'timeout' | 'ban';
-export type SessionKind = 'streamer' | 'bot';
 
 export interface ChatUser {
   id: string;
@@ -65,11 +62,6 @@ export interface KickEvent {
   test: boolean;
 }
 
-export interface SessionStatus {
-  loggedIn: boolean;
-  username: string;
-}
-
 export interface KickOAuthStatus {
   connected: boolean;
   expired: boolean;
@@ -90,8 +82,6 @@ export interface KickStatusSnapshot {
   category: string;
   startedAt: string | null;
   errorMessage: string;
-  streamerSession: SessionStatus;
-  botSession: SessionStatus;
   oauthConnected: boolean;
   oauthUsername: string;
 }
@@ -178,34 +168,6 @@ export interface ChatbotConfig {
   timers: ChatTimer[];
 }
 
-export interface AutoModRuleConfig {
-  enabled: boolean;
-  action: ModActionKind;
-  timeoutSeconds: number;
-}
-
-export interface AutoModConfig {
-  enabled: boolean;
-  exemptRole: ChatRole;
-  bannedWordsRule: AutoModRuleConfig;
-  bannedWords: string[];
-  antiLinksRule: AutoModRuleConfig;
-  allowedDomains: string[];
-  antiCapsRule: AutoModRuleConfig;
-  capsMinLength: number;
-  capsMaxPercent: number;
-  antiSpamRule: AutoModRuleConfig;
-  maxRepeatedChars: number;
-  maxSymbols: number;
-}
-
-export interface GoalConfig {
-  title: string;
-  current: number;
-  target: number;
-  accentColor: string;
-}
-
 export type BrbSocialPlatform = 'kick' | 'instagram' | 'x' | 'youtube' | 'tiktok' | 'discord';
 
 export interface BrbSocialLink {
@@ -231,23 +193,7 @@ export interface OverlaysConfig {
   chatMaxMessages: number;
   chatFadeSeconds: number;
   alertsPaused: boolean;
-  goals: Record<string, GoalConfig>;
   brb: BrbOverlayConfig;
-}
-
-export interface MusicConfig {
-  smtcEnabled: boolean;
-  smtcSourceFilter: string;
-  requestsEnabled: boolean;
-  requestCommand: string;
-  rewardMatch: string;
-  minRole: ChatRole;
-  maxDurationSeconds: number;
-  maxQueueSize: number;
-  maxPerUser: number;
-  skipVotesRequired: number;
-  blockedTerms: string[];
-  volume: number;
 }
 
 export interface AppConfig {
@@ -256,15 +202,10 @@ export interface AppConfig {
   channelSlug: string;
   overlayPort: number;
   overlayToken: string;
-  writeLabelFiles: boolean;
-  pusherKey: string;
-  pusherCluster: string;
   alerts: AlertRule[];
   tts: TtsConfig;
   chatbot: ChatbotConfig;
-  automod: AutoModConfig;
   overlays: OverlaysConfig;
-  music: MusicConfig;
 }
 
 export interface VoiceInfo {
@@ -305,49 +246,6 @@ export interface TtsPlayPayload {
   speed: number;
 }
 
-export interface QueuedTrack {
-  id: string;
-  videoId: string;
-  title: string;
-  author: string;
-  durationSecs: number;
-  thumbnailUrl: string;
-  requestedBy: string;
-}
-
-export interface NowPlayingState {
-  active: boolean;
-  title: string;
-  artist: string;
-  album: string;
-  source: string;
-  requestedBy: string;
-  isPlaying: boolean;
-  hasCover: boolean;
-  durationSecs: number;
-  coverUrl: string;
-}
-
-export interface MusicSnapshot {
-  currentRequest: QueuedTrack | null;
-  requestPlaying: boolean;
-  queue: QueuedTrack[];
-  smtc: NowPlayingState;
-  activeOverlay: NowPlayingState;
-  skipVotes: number;
-  skipVotesNeeded: number;
-}
-
-export interface ModLogEntry {
-  id: string;
-  username: string;
-  message: string;
-  reason: string;
-  action: ModActionKind;
-  timeoutSeconds: number;
-  timestamp: string;
-}
-
 export interface LabelSnapshot {
   latestFollower: string;
   latestSub: string;
@@ -359,7 +257,6 @@ export interface LabelSnapshot {
   subsSession: number;
   kicksSession: number;
   uptimeText: string;
-  nowPlaying: string;
 }
 
 export interface AppBootPayload {
@@ -368,8 +265,6 @@ export interface AppBootPayload {
   overlayBaseUrl: string;
   recentEvents: KickEvent[];
   ttsStatus: TtsStatus;
-  music: MusicSnapshot;
-  modLogs: ModLogEntry[];
   labels: LabelSnapshot;
 }
 

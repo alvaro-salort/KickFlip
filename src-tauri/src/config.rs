@@ -2,7 +2,6 @@ use crate::error::{AppError, AppResult};
 use crate::events::{ChatRole, EventKind};
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -10,8 +9,6 @@ use tokio::sync::{Mutex, RwLock};
 
 pub const CONFIG_SCHEMA_VERSION: u32 = 1;
 pub const DEFAULT_OVERLAY_PORT: u16 = 3877;
-pub const DEFAULT_PUSHER_KEY: &str = "34bf7a0ff419a2a775b9";
-pub const DEFAULT_PUSHER_CLUSTER: &str = "us2";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -216,105 +213,6 @@ pub struct ChatbotConfig {
     pub timers: Vec<ChatTimer>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub enum ModActionKind {
-    #[default]
-    Delete,
-    Timeout,
-    Ban,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct AutoModRuleConfig {
-    pub enabled: bool,
-    pub action: ModActionKind,
-    pub timeout_seconds: u64,
-}
-
-impl Default for AutoModRuleConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            action: ModActionKind::Delete,
-            timeout_seconds: 300,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct AutoModConfig {
-    pub enabled: bool,
-    pub exempt_role: ChatRole,
-    pub banned_words_rule: AutoModRuleConfig,
-    pub banned_words: Vec<String>,
-    pub anti_links_rule: AutoModRuleConfig,
-    pub allowed_domains: Vec<String>,
-    pub anti_caps_rule: AutoModRuleConfig,
-    pub caps_min_length: usize,
-    pub caps_max_percent: u8,
-    pub anti_spam_rule: AutoModRuleConfig,
-    pub max_repeated_chars: usize,
-    pub max_symbols: usize,
-}
-
-impl Default for AutoModConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            exempt_role: ChatRole::Moderator,
-            banned_words_rule: AutoModRuleConfig {
-                enabled: true,
-                action: ModActionKind::Timeout,
-                timeout_seconds: 300,
-            },
-            banned_words: Vec::new(),
-            anti_links_rule: AutoModRuleConfig {
-                enabled: false,
-                action: ModActionKind::Delete,
-                timeout_seconds: 120,
-            },
-            allowed_domains: vec![String::from("kick.com"), String::from("clips.kick.com")],
-            anti_caps_rule: AutoModRuleConfig {
-                enabled: false,
-                action: ModActionKind::Delete,
-                timeout_seconds: 60,
-            },
-            caps_min_length: 14,
-            caps_max_percent: 75,
-            anti_spam_rule: AutoModRuleConfig {
-                enabled: false,
-                action: ModActionKind::Delete,
-                timeout_seconds: 60,
-            },
-            max_repeated_chars: 8,
-            max_symbols: 15,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct GoalConfig {
-    pub title: String,
-    pub current: u64,
-    pub target: u64,
-    pub accent_color: String,
-}
-
-impl Default for GoalConfig {
-    fn default() -> Self {
-        Self {
-            title: String::from("Meta"),
-            current: 0,
-            target: 100,
-            accent_color: String::from("#53FC18"),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct BrbSocialLink {
@@ -386,84 +284,18 @@ pub struct OverlaysConfig {
     pub chat_max_messages: usize,
     pub chat_fade_seconds: u64,
     pub alerts_paused: bool,
-    pub goals: HashMap<String, GoalConfig>,
     pub brb: BrbOverlayConfig,
 }
 
 impl Default for OverlaysConfig {
     fn default() -> Self {
-        let mut goals = HashMap::new();
-        goals.insert(
-            String::from("followers"),
-            GoalConfig {
-                title: String::from("Meta de Followers"),
-                current: 0,
-                target: 100,
-                accent_color: String::from("#53FC18"),
-            },
-        );
-        goals.insert(
-            String::from("subs"),
-            GoalConfig {
-                title: String::from("Meta de Subs"),
-                current: 0,
-                target: 25,
-                accent_color: String::from("#00E5FF"),
-            },
-        );
-        goals.insert(
-            String::from("kicks"),
-            GoalConfig {
-                title: String::from("Meta de Kicks"),
-                current: 0,
-                target: 5000,
-                accent_color: String::from("#FFB800"),
-            },
-        );
         Self {
             chat_theme: String::from("street"),
             chat_font_size: 16,
             chat_max_messages: 25,
             chat_fade_seconds: 0,
             alerts_paused: false,
-            goals,
             brb: BrbOverlayConfig::default(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct MusicConfig {
-    pub smtc_enabled: bool,
-    pub smtc_source_filter: String,
-    pub requests_enabled: bool,
-    pub request_command: String,
-    pub reward_match: String,
-    pub min_role: ChatRole,
-    pub max_duration_seconds: u64,
-    pub max_queue_size: usize,
-    pub max_per_user: usize,
-    pub skip_votes_required: u32,
-    pub blocked_terms: Vec<String>,
-    pub volume: u8,
-}
-
-impl Default for MusicConfig {
-    fn default() -> Self {
-        Self {
-            smtc_enabled: false,
-            smtc_source_filter: String::new(),
-            requests_enabled: false,
-            request_command: String::from("!sr"),
-            reward_match: String::new(),
-            min_role: ChatRole::Everyone,
-            max_duration_seconds: 360,
-            max_queue_size: 20,
-            max_per_user: 3,
-            skip_votes_required: 3,
-            blocked_terms: Vec::new(),
-            volume: 65,
         }
     }
 }
@@ -476,15 +308,10 @@ pub struct AppConfig {
     pub channel_slug: String,
     pub overlay_port: u16,
     pub overlay_token: String,
-    pub write_label_files: bool,
-    pub pusher_key: String,
-    pub pusher_cluster: String,
     pub alerts: Vec<AlertRule>,
     pub tts: TtsConfig,
     pub chatbot: ChatbotConfig,
-    pub automod: AutoModConfig,
     pub overlays: OverlaysConfig,
-    pub music: MusicConfig,
 }
 
 impl Default for AppConfig {
@@ -495,9 +322,6 @@ impl Default for AppConfig {
             channel_slug: String::new(),
             overlay_port: DEFAULT_OVERLAY_PORT,
             overlay_token: generate_token(),
-            write_label_files: true,
-            pusher_key: String::from(DEFAULT_PUSHER_KEY),
-            pusher_cluster: String::from(DEFAULT_PUSHER_CLUSTER),
             alerts: default_alert_rules(),
             tts: TtsConfig::default(),
             chatbot: ChatbotConfig {
@@ -505,9 +329,7 @@ impl Default for AppConfig {
                 commands: default_commands(),
                 timers: vec![ChatTimer::default()],
             },
-            automod: AutoModConfig::default(),
             overlays: OverlaysConfig::default(),
-            music: MusicConfig::default(),
         }
     }
 }
@@ -630,9 +452,6 @@ pub struct AppPaths {
     pub sounds_dir: PathBuf,
     pub media_dir: PathBuf,
     pub tts_cache_dir: PathBuf,
-    pub labels_dir: PathBuf,
-    pub streamer_profile_dir: PathBuf,
-    pub bot_profile_dir: PathBuf,
 }
 
 impl AppPaths {
@@ -643,9 +462,6 @@ impl AppPaths {
             sounds_dir: root.join("sounds"),
             media_dir: root.join("media"),
             tts_cache_dir: root.join("tts-cache"),
-            labels_dir: root.join("labels"),
-            streamer_profile_dir: root.join("profiles").join("streamer"),
-            bot_profile_dir: root.join("profiles").join("bot"),
             root,
         };
         paths.ensure_dirs()?;
@@ -658,9 +474,6 @@ impl AppPaths {
             &self.sounds_dir,
             &self.media_dir,
             &self.tts_cache_dir,
-            &self.labels_dir,
-            &self.streamer_profile_dir,
-            &self.bot_profile_dir,
         ] {
             std::fs::create_dir_all(dir)?;
         }
@@ -787,16 +600,6 @@ fn normalize_config(config: &mut AppConfig) {
     }
     if config.overlay_port == 0 {
         config.overlay_port = DEFAULT_OVERLAY_PORT;
-    }
-    let trimmed_key = config.pusher_key.trim();
-    if trimmed_key.is_empty()
-        || trimmed_key == "32cbd69e4b950bf97679"
-        || trimmed_key == "eb1d5f283081a78b932c"
-    {
-        config.pusher_key = String::from(DEFAULT_PUSHER_KEY);
-    }
-    if config.pusher_cluster.trim().is_empty() {
-        config.pusher_cluster = String::from(DEFAULT_PUSHER_CLUSTER);
     }
     config.channel_slug = sanitize_channel_slug(&config.channel_slug);
     config.tts.max_chars = config.tts.max_chars.clamp(20, 500);

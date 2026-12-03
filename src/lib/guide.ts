@@ -4,9 +4,7 @@ export type GuideId =
   | 'alertas'
   | 'voz'
   | 'chatbot'
-  | 'automod'
   | 'widgets'
-  | 'musica'
   | 'ajustes';
 
 export interface GuideImage {
@@ -91,32 +89,18 @@ export const GUIDE: GuideSection[] = [
     keywords: 'chatbot comando respuesta variable timer anuncio bot'
   },
   {
-    id: 'automod',
-    title: 'Automod',
-    summary: 'Filtros para que el chat no se llene de spam, links o insultos.',
-    steps: [
-      'Elegí un modo: Relajado, Normal o Estricto.',
-      'Agregá las palabras prohibidas separadas por coma.',
-      'Probá un mensaje abajo para ver qué haría KickFlip con él.',
-      'En “Personalizado” podés ajustar cada regla por separado.',
-    ],
-    page: 'automod',
-    keywords: 'automod moderacion filtros spam links mayusculas palabras timeout'
-  },
-  {
     id: 'widgets',
     title: 'Widgets para OBS',
-    summary: 'Las ventanas que agregás a tu escena: alertas, chat, metas, canción y BRB.',
+    summary: 'Las ventanas que agregás a tu escena: alertas, chat y BRB.',
     steps: [
       'Elegí un widget de la lista y mirá la vista previa.',
       'Tocá “Copiar para OBS”.',
       'En OBS agregá una fuente con el +, elegí Navegador y pegá el link.',
       'Usá «Copiar ancho» y «Copiar alto» para poner exactamente el tamaño recomendado.',
-      'Dejá activado «Controlar audio via OBS» en las propiedades de la fuente.',
       'Si tenés la misma fuente en dos escenas, activá «Apagar fuente cuando no esté visible».',
     ],
     page: 'overlays',
-    keywords: 'widgets obs overlay alertas chat metas etiquetas cancion brb navegador tamano audio duplicado',
+    keywords: 'widgets obs overlay alertas chat brb navegador tamano',
     images: [
       {
         src: '/guides/obs-add-source.svg',
@@ -134,18 +118,6 @@ export const GUIDE: GuideSection[] = [
         caption: 'Una sola fuente por overlay evita el audio duplicado.'
       }
     ]
-  },
-  {
-    id: 'musica',
-    title: 'Música',
-    summary: 'Mostrá lo que suena en tu PC o dejá que el chat pida canciones.',
-    steps: [
-      'Prendé “Mostrar lo que escuchás en tu PC” para detectar Spotify, Chrome, YouTube o VLC.',
-      'O prendé “Permitir pedidos por chat” y el chat puede usar !sr.',
-      'La cola se maneja desde la misma pantalla.',
-    ],
-    page: 'music',
-    keywords: 'musica cancion spotify sr pedido cola nowplaying'
   },
   {
     id: 'ajustes',

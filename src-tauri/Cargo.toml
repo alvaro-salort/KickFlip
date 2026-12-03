@@ -43,9 +43,6 @@ regex = "1"
 url = "2"
 rand = "0.8"
 
-[target.'cfg(windows)'.dependencies]
-windows = { version = "0.58", features = ["Media_Control", "Storage_Streams", "Foundation", "Foundation_Collections"] }
-
 [dev-dependencies]
 tempfile = "3"
 tower = { version = "0.5", features = ["util"] }

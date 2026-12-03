@@ -63,8 +63,6 @@
         return 'Canje';
       case 'modAction':
         return 'Mod';
-      case 'poll':
-        return 'Encuesta';
       case 'streamStatus':
         return 'Stream';
       default:
@@ -115,14 +113,6 @@
     }
   }
 
-  async function timeoutUser(username: string): Promise<void> {
-    try {
-      await api.timeoutKickUser(username, 5);
-      onNotify(`Timeout de 5m aplicado a @${username}`);
-    } catch (err) {
-      onNotify(String(err), 'error');
-    }
-  }
 </script>
 
 <section class="view">
@@ -206,8 +196,6 @@
                 <span class="tabular">hizo raid con {ev.amount} viewers</span>
               {:else if ev.kind === 'modAction'}
                 <span>acción de moderación</span>
-              {:else if ev.kind === 'poll'}
-                <span>actualizó encuesta</span>
               {:else if ev.kind === 'streamStatus'}
                 <span>estado del directo</span>
               {/if}
@@ -225,17 +213,10 @@
               {/if}
             </div>
 
-            {#if ev.kind === 'chat' && !ev.test && (status.oauthConnected || status.streamerSession.loggedIn || status.botSession.loggedIn)}
+            {#if ev.kind === 'chat' && !ev.test && status.oauthConnected}
               <div class="feed-actions">
                 <button type="button" class="btn btn-ghost" onclick={() => deleteMsg(ev.id)}>
                   {t('live.deleteMsg')}
-                </button>
-                <button
-                  type="button"
-                  class="btn btn-ghost"
-                  onclick={() => timeoutUser(ev.user.username)}
-                >
-                  {t('live.timeoutMsg')}
                 </button>
               </div>
             {/if}
@@ -244,7 +225,7 @@
       </ul>
     {/if}
 
-    {#if status.oauthConnected || status.streamerSession.loggedIn || status.botSession.loggedIn}
+    {#if status.oauthConnected}
       <form class="chat-composer row-divider" onsubmit={sendChat}>
         <input
           class="input"

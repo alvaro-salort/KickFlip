@@ -12,7 +12,6 @@ pub enum EventKind {
     Kicks,
     Raid,
     Reward,
-    Poll,
     MessageDeleted,
     ModAction,
     StreamStatus,
@@ -133,13 +132,6 @@ pub enum ConnectionState {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
-pub struct SessionStatus {
-    pub logged_in: bool,
-    pub username: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase", default)]
 pub struct KickStatusSnapshot {
     pub state: ConnectionState,
     pub channel_slug: String,
@@ -153,8 +145,6 @@ pub struct KickStatusSnapshot {
     pub category: String,
     pub started_at: Option<DateTime<Utc>>,
     pub error_message: String,
-    pub streamer_session: SessionStatus,
-    pub bot_session: SessionStatus,
     pub oauth_connected: bool,
     pub oauth_username: String,
 }
@@ -172,5 +162,4 @@ pub struct LabelSnapshot {
     pub subs_session: u64,
     pub kicks_session: u64,
     pub uptime_text: String,
-    pub now_playing: String,
 }

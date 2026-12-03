@@ -7,8 +7,7 @@
     ActivityEntry,
     AppConfig,
     KickStatusSnapshot,
-    LabelSnapshot,
-    MusicSnapshot
+    LabelSnapshot
   } from '../lib/types';
 
   export type NavTarget =
@@ -17,22 +16,19 @@
     | 'alerts'
     | 'tts'
     | 'chatbot'
-    | 'automod'
     | 'overlays'
-    | 'music'
     | 'settings';
 
   interface Props {
     config: AppConfig;
     status: KickStatusSnapshot;
     labels: LabelSnapshot;
-    music: MusicSnapshot | null;
     overlayBaseUrl: string;
     onNavigate: (tab: NavTarget) => void;
     onNotify: (msg: string, kind?: 'success' | 'error' | 'info') => void;
   }
 
-  let { config, status, labels, music, overlayBaseUrl, onNavigate, onNotify }: Props = $props();
+  let { config, status, labels, overlayBaseUrl, onNavigate, onNotify }: Props = $props();
   let testing = $state(false);
   let testTimer: ReturnType<typeof setTimeout> | null = null;
   let activity = $state<ActivityEntry[]>([]);
@@ -76,14 +72,9 @@
   const activeCommandsCount = $derived(config.chatbot.commands.filter((c) => c.enabled).length);
 
   const connected = $derived(status.state === 'connected');
-  const sessionReady = $derived(
-    status.oauthConnected ||
-      status.streamerSession.loggedIn ||
-      status.botSession.loggedIn
-  );
+  const sessionReady = $derived(status.oauthConnected);
   const voiceReady = $derived(config.tts.enabled);
   const alertsReady = $derived(!config.overlays.alertsPaused && activeAlertsCount > 0);
-  const musicReady = $derived(config.music.smtcEnabled || config.music.requestsEnabled);
   const visibleActivity = $derived(showAllActivity ? activity : activity.slice(0, 6));
   const hasOverlayIssue = $derived(serverOk === false);
 
@@ -140,11 +131,6 @@
       title: 'Chat en pantalla OBS',
       display: `${overlayBaseUrl.replace('http://', '')}/chat`,
       url: `${overlayBaseUrl}/chat?token=${tok}`
-    },
-    {
-      title: 'Canción actual OBS',
-      display: `${overlayBaseUrl.replace('http://', '')}/nowplaying`,
-      url: `${overlayBaseUrl}/nowplaying?token=${tok}`
     },
     {
       title: 'Pantalla de espera / BRB',
@@ -243,13 +229,11 @@
           <div class="row-left">
             <span class="row-icon"><NavIcon name="shield" size={18} /></span>
             <div class="row-body">
-              <h3>Sesiones de Kick</h3>
+              <h3>Cuenta de Kick</h3>
               <p class="muted">
-                {status.streamerSession.loggedIn
-                  ? `Streamer conectado (@${status.streamerSession.username})${status.botSession.loggedIn ? ` · Bot @${status.botSession.username}` : ''}`
-                  : status.oauthConnected
-                    ? `Cuenta autorizada (@${status.oauthUsername})${status.botSession.loggedIn ? ` · Bot @${status.botSession.username}` : ''}`
-                    : 'Conectá tu cuenta para enviar mensajes y moderar.'}
+                {status.oauthConnected
+                  ? `Cuenta autorizada (@${status.oauthUsername}).`
+                  : 'Autorizá tu cuenta en Ajustes para escribir y usar comandos.'}
               </p>
             </div>
           </div>
@@ -269,7 +253,7 @@
           <div class="row-left">
             <span class="row-icon"><NavIcon name="volume2" size={18} /></span>
             <div class="row-body">
-              <h3>Voz TTS ({config.tts.provider === 'fishAudio' ? 'Fish Audio' : config.tts.provider === 'edgeNeural' ? 'Edge Neural' : 'Sistema'})</h3>
+              <h3>Voz TTS ({config.tts.provider === 'fishAudio' ? 'Fish Audio' : 'Edge Neural'})</h3>
               <p class="muted">
                 {config.tts.enabled ? 'Lectura de chat y alertas lista para salir en vivo.' : 'TTS desactivado en este momento.'}
               </p>
@@ -327,55 +311,6 @@
           <NavIcon name="chevronRight" size={18} />
         </button>
 
-        <button
-          type="button"
-          class="glance-row"
-          class:is-ready={config.automod.enabled}
-          class:is-off={!config.automod.enabled}
-          onclick={() => onNavigate('automod')}
-        >
-          <div class="row-left">
-            <span class="row-icon"><NavIcon name="shield" size={18} /></span>
-            <div class="row-body">
-              <h3>Automoderación</h3>
-              <p class="muted">
-                {config.automod.enabled ? 'Protección activa contra spam, enlaces y palabras.' : 'Filtros en pausa.'}
-              </p>
-            </div>
-          </div>
-          <span class="state-pill" class:is-ready={config.automod.enabled} class:is-off={!config.automod.enabled}>
-            {config.automod.enabled ? 'Activo' : 'Apagado'}
-          </span>
-          <NavIcon name="chevronRight" size={18} />
-        </button>
-
-        <button
-          type="button"
-          class="glance-row"
-          class:is-ready={musicReady}
-          class:is-off={!musicReady}
-          onclick={() => onNavigate('music')}
-        >
-          <div class="row-left">
-            <span class="row-icon"><NavIcon name="music" size={18} /></span>
-            <div class="row-body">
-              <h3>Música y Song Requests</h3>
-              <p class="muted">
-                {#if music?.activeOverlay.active}
-                  Sonando: {music.activeOverlay.title}
-                {:else if musicReady}
-                  Detección automática y cola !sr listos.
-                {:else}
-                  Desactivado.
-                {/if}
-              </p>
-            </div>
-          </div>
-          <span class="state-pill" class:is-ready={musicReady} class:is-off={!musicReady}>
-            {musicReady ? 'Activo' : 'Apagado'}
-          </span>
-          <NavIcon name="chevronRight" size={18} />
-        </button>
       </div>
     </section>
 

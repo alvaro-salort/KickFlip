@@ -6,9 +6,6 @@ import type {
   KeyValidationResult,
   KickOAuthStatus,
   KickStatusSnapshot,
-  MusicSnapshot,
-  SessionKind,
-  SessionStatus,
   TtsProvider,
   TtsStatus,
   UpdateCheckResult,
@@ -45,18 +42,12 @@ export const api = {
   connectKick: (channelSlug: string) =>
     call<KickStatusSnapshot>('connect_kick', { channelSlug }),
   disconnectKick: () => call<KickStatusSnapshot>('disconnect_kick'),
-  openKickLogin: (kind: SessionKind) => call<void>('open_kick_login', { kind }),
-  refreshKickSession: (kind: SessionKind) =>
-    call<SessionStatus>('refresh_kick_session', { kind }),
-  logoutKickSession: (kind: SessionKind) => call<void>('logout_kick_session', { kind }),
   startKickOAuth: () => call<KickOAuthStatus>('start_kick_oauth'),
   kickOAuthStatus: () => call<KickOAuthStatus>('kick_oauth_status'),
   disconnectKickOAuth: () => call<KickOAuthStatus>('disconnect_kick_oauth'),
   sendKickChat: (message: string) => call<void>('send_kick_chat', { message }),
   deleteKickMessage: (messageId: string) =>
     call<void>('delete_kick_message', { messageId }),
-  timeoutKickUser: (username: string, minutes: number) =>
-    call<void>('timeout_kick_user', { username, minutes }),
   testAlertRule: (ruleId: string) => call<void>('test_alert_rule', { ruleId }),
   triggerQuickTestEvent: (kind: EventKind) =>
     call<void>('trigger_quick_test_event', { kind }),
@@ -73,12 +64,6 @@ export const api = {
   clearTtsCache: () => call<void>('clear_tts_cache'),
   testChatbotCommand: (trigger: string) =>
     call<string>('test_chatbot_command', { trigger }),
-  addMusicRequest: (query: string) => call<MusicSnapshot>('add_music_request', { query }),
-  setMusicPlaying: (playing: boolean) => call<MusicSnapshot>('set_music_playing', { playing }),
-  skipMusicTrack: () => call<MusicSnapshot>('skip_music_track'),
-  removeMusicTrack: (trackId: string) =>
-    call<MusicSnapshot>('remove_music_track', { trackId }),
-  clearMusicQueue: () => call<MusicSnapshot>('clear_music_queue'),
   exportConfigJson: () => call<string>('export_config_json'),
   writeBackupFile: (path: string) => call<void>('write_backup_file', { path }),
   importConfigJson: (rawJson: string) =>
@@ -96,9 +81,6 @@ function createMockBoot(): AppBootPayload {
     channelSlug: 'westcol',
     overlayPort: 3877,
     overlayToken: 'preview_token_123456',
-    writeLabelFiles: true,
-    pusherKey: '34bf7a0ff419a2a775b9',
-    pusherCluster: 'us2',
     alerts: [
       {
         id: 'rule_follow',
@@ -188,31 +170,12 @@ function createMockBoot(): AppBootPayload {
         }
       ]
     },
-    automod: {
-      enabled: true,
-      exemptRole: 'moderator',
-      bannedWordsRule: { enabled: true, action: 'timeout', timeoutSeconds: 300 },
-      bannedWords: [],
-      antiLinksRule: { enabled: false, action: 'delete', timeoutSeconds: 120 },
-      allowedDomains: ['kick.com', 'clips.kick.com'],
-      antiCapsRule: { enabled: false, action: 'delete', timeoutSeconds: 60 },
-      capsMinLength: 14,
-      capsMaxPercent: 75,
-      antiSpamRule: { enabled: false, action: 'delete', timeoutSeconds: 60 },
-      maxRepeatedChars: 8,
-      maxSymbols: 15
-    },
     overlays: {
       chatTheme: 'street',
       chatFontSize: 16,
       chatMaxMessages: 25,
       chatFadeSeconds: 0,
       alertsPaused: false,
-      goals: {
-        followers: { title: 'Meta de Followers', current: 42, target: 100, accentColor: '#53FC18' },
-        subs: { title: 'Meta de Subs', current: 8, target: 25, accentColor: '#00E5FF' },
-        kicks: { title: 'Meta de Kicks', current: 1200, target: 5000, accentColor: '#FFB800' }
-      },
       brb: {
         showTitle: true,
         title: 'YA EMPEZAMOS',
@@ -229,20 +192,6 @@ function createMockBoot(): AppBootPayload {
         countdownMinutes: 5,
         countdownEndsAt: 0
       }
-    },
-    music: {
-      smtcEnabled: false,
-      smtcSourceFilter: '',
-      requestsEnabled: false,
-      requestCommand: '!sr',
-      rewardMatch: '',
-      minRole: 'everyone',
-      maxDurationSeconds: 360,
-      maxQueueSize: 20,
-      maxPerUser: 3,
-      skipVotesRequired: 3,
-      blockedTerms: [],
-      volume: 65
     }
   };
   mockConfigCache = cfg;
@@ -262,46 +211,12 @@ function createMockBoot(): AppBootPayload {
       category: '',
       startedAt: null,
       errorMessage: '',
-      streamerSession: { loggedIn: false, username: '' },
-      botSession: { loggedIn: false, username: '' },
       oauthConnected: false,
       oauthUsername: ''
     },
     overlayBaseUrl: 'http://127.0.0.1:3877',
     recentEvents: [],
     ttsStatus: { muted: false, queue: [] },
-    music: {
-      currentRequest: null,
-      requestPlaying: false,
-      queue: [],
-      smtc: {
-        active: false,
-        title: '',
-        artist: '',
-        album: '',
-        source: '',
-        requestedBy: '',
-        isPlaying: false,
-        hasCover: false,
-        durationSecs: 0,
-        coverUrl: ''
-      },
-      activeOverlay: {
-        active: false,
-        title: '',
-        artist: '',
-        album: '',
-        source: '',
-        requestedBy: '',
-        isPlaying: false,
-        hasCover: false,
-        durationSecs: 0,
-        coverUrl: ''
-      },
-      skipVotes: 0,
-      skipVotesNeeded: 3
-    },
-    modLogs: [],
     labels: {
       latestFollower: 'SkaterArg',
       latestSub: 'Lauty99',
@@ -312,8 +227,7 @@ function createMockBoot(): AppBootPayload {
       followers: 0,
       subsSession: 0,
       kicksSession: 0,
-      uptimeText: '0m',
-      nowPlaying: ''
+      uptimeText: '0m'
     }
   };
 }
@@ -380,9 +294,6 @@ function browserMock<T>(cmd: string, args?: Record<string, unknown>): T {
   if (cmd === 'disconnect_kick') {
     return { ...boot.status, state: 'disconnected' } as T;
   }
-  if (cmd === 'logout_kick_session') {
-    return undefined as T;
-  }
   if (cmd === 'validate_fish_key') {
     const key = String(args?.apiKey ?? '').trim();
     return {
@@ -398,15 +309,6 @@ function browserMock<T>(cmd: string, args?: Record<string, unknown>): T {
   }
   if (cmd === 'skip_tts_current' || cmd === 'clear_tts_cache') {
     return undefined as T;
-  }
-  if (
-    cmd === 'add_music_request' ||
-    cmd === 'set_music_playing' ||
-    cmd === 'skip_music_track' ||
-    cmd === 'remove_music_track' ||
-    cmd === 'clear_music_queue'
-  ) {
-    return boot.music as T;
   }
   if (cmd === 'test_chatbot_command') {
     return `¡Qué onda SkaterTest! Bienvenido al stream de ${boot.config.channelSlug}.` as T;

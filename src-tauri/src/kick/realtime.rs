@@ -2,17 +2,15 @@
 //!
 //! Kick movió el chat de Pusher a Centrifugo en octubre de 2026. El feed nuevo
 //! se negocia en `web.kick.com`, pide un token de invitado y publica los mismos
-//! eventos que antes llegaban por Pusher. Este módulo mantiene la conexión, se
-//! reconecta solo y sigue aceptando Pusher como respaldo si Kick lo vuelve a
-//! ofrecer.
+//! eventos que antes llegaban por Pusher. Este módulo mantiene la conexión y se
+//! reconecta solo.
 
-use super::pusher::{run_single_connection, BoundedDedup};
 use super::KickClient;
 use crate::events::{ConnectionState, KickEvent};
 use crate::kick::parser::parse_kick_event;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::AppHandle;
@@ -34,11 +32,9 @@ const MAX_BACKOFF_SECS: u64 = 30;
 #[derive(Debug, Clone)]
 pub enum RealtimeConfig {
     Centrifugo { url: String, token: String },
-    Pusher { cluster: String, app_key: String },
 }
 
 enum RunOutcome {
-    Disconnected,
     Refresh,
 }
 
@@ -97,21 +93,6 @@ pub fn spawn_realtime_listener(
                     )
                     .await
                 }
-                Some(RealtimeConfig::Pusher { cluster, app_key }) => {
-                    let pusher_url = format!(
-                        "wss://ws-{cluster}.pusher.com/app/{app_key}?protocol=7&client=js&version=8.4.0&flash=false"
-                    );
-                    run_single_connection(
-                        &pusher_url,
-                        channel_id,
-                        chatroom_id,
-                        &mut dedup,
-                        &event_tx,
-                        &state_tx,
-                    )
-                    .await
-                    .map(|()| RunOutcome::Disconnected)
-                }
                 None => {
                     let message = String::from(
                         "Kick no entregó una conexión en vivo. Reintentando…",
@@ -129,17 +110,6 @@ pub fn spawn_realtime_listener(
                 Ok(RunOutcome::Refresh) => {
                     config = None;
                     backoff_secs = 1;
-                }
-                Ok(RunOutcome::Disconnected) => {
-                    backoff_secs = 1;
-                    if started.elapsed() < Duration::from_secs(20) {
-                        let _ = state_tx
-                            .send((
-                                ConnectionState::Reconnecting,
-                                String::from("El feed en vivo se cerró."),
-                            ))
-                            .await;
-                    }
                 }
                 Err(err) => {
                     if started.elapsed() >= Duration::from_secs(20) {
@@ -392,6 +362,39 @@ fn parse_publication(publication: &Value) -> Option<KickEvent> {
         None => Value::Null,
     };
     parse_kick_event(event_name, &payload)
+}
+
+pub(crate) struct BoundedDedup {
+    cap: usize,
+    order: VecDeque<String>,
+    set: HashSet<String>,
+}
+
+impl BoundedDedup {
+    pub(crate) fn new(cap: usize) -> Self {
+        Self {
+            cap: cap.max(16),
+            order: VecDeque::new(),
+            set: HashSet::new(),
+        }
+    }
+
+    pub(crate) fn mark_seen(&mut self, id: &str) -> bool {
+        if id.is_empty() {
+            return true;
+        }
+        if self.set.contains(id) {
+            return false;
+        }
+        while self.order.len() >= self.cap {
+            if let Some(oldest) = self.order.pop_front() {
+                self.set.remove(&oldest);
+            }
+        }
+        self.order.push_back(id.to_string());
+        self.set.insert(id.to_string());
+        true
+    }
 }
 
 #[cfg(test)]

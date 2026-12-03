@@ -13,7 +13,7 @@
   import { t } from '../lib/i18n';
   import type { AppConfig, BrbOverlayConfig, OverlaysConfig } from '../lib/types';
 
-  type WidgetId = 'alerts' | 'chat' | 'goals' | 'labels' | 'nowplaying' | 'brb';
+  type WidgetId = 'alerts' | 'chat' | 'brb';
 
   const DEFAULT_BRB: BrbOverlayConfig = {
     showTitle: true,
@@ -69,8 +69,6 @@
     })
   );
   let selectedId = $state<WidgetId>('alerts');
-  let selectedLabel = $state('latest_follower');
-  let selectedGoal = $state('followers');
   let showUrlDetails = $state(false);
   let showObsHelp = $state(false);
   let previewKey = $state(0);
@@ -188,33 +186,6 @@
       testKind: 'chat' as const
     },
     {
-      id: 'goals' as const,
-      name: t('overlays.goalsName'),
-      desc: 'Progreso de followers, subs o Kicks',
-      obsSize: '500×120',
-      url: `${overlayBaseUrl}/goals?goal=${selectedGoal}&token=${tok}`,
-      path: `/goals?goal=${selectedGoal}`,
-      testKind: null
-    },
-    {
-      id: 'labels' as const,
-      name: t('overlays.labelsName'),
-      desc: 'Último follower, viewers o dato fijo',
-      obsSize: '400×80',
-      url: `${overlayBaseUrl}/labels?label=${selectedLabel}&token=${tok}`,
-      path: `/labels?label=${selectedLabel}`,
-      testKind: null
-    },
-    {
-      id: 'nowplaying' as const,
-      name: t('overlays.nowPlayingName'),
-      desc: 'Muestra la canción que suena',
-      obsSize: '460×110',
-      url: `${overlayBaseUrl}/nowplaying?token=${tok}`,
-      path: '/nowplaying',
-      testKind: null
-    },
-    {
       id: 'brb' as const,
       name: t('overlays.brbName'),
       desc: 'Ya empezamos, BRB o cierre con loop animado',
@@ -301,12 +272,6 @@
     const snap = $state.snapshot(overlays);
     snap.chatFontSize = Math.min(28, Math.max(12, Math.round(Number(snap.chatFontSize) || 16)));
     snap.alertsPaused = latest.overlays.alertsPaused;
-    for (const [k, goal] of Object.entries(snap.goals)) {
-      goal.target = Math.max(1, Math.round(Number(goal.target) || 1));
-      if (latest.overlays.goals[k]) {
-        goal.current = latest.overlays.goals[k].current;
-      }
-    }
     if (snap.brb) {
       snap.brb.countdownMinutes = Math.min(
         180,
@@ -502,43 +467,6 @@
               <span class="field-hint">Si el chat se ve chico en OBS, subilo de a 2 px.</span>
             </label>
           </div>
-        {:else if selectedId === 'goals'}
-          <div class="three-cols">
-            <label class="field">
-              <span class="muted">Tipo de meta</span>
-              <select class="select" bind:value={selectedGoal}>
-                <option value="followers">Followers</option>
-                <option value="subs">Subs</option>
-                <option value="kicks">Kicks</option>
-              </select>
-              <span class="field-hint">Qué contador muestra esta fuente de OBS.</span>
-            </label>
-            {#if overlays.goals[selectedGoal]}
-              <label class="field">
-                <span class="muted">Título</span>
-                <input class="input" type="text" bind:value={overlays.goals[selectedGoal].title} />
-                <span class="field-hint">Texto que aparece arriba de la barra.</span>
-              </label>
-              <label class="field">
-                <span class="muted">Objetivo</span>
-                <input class="input tabular" type="number" min="1" bind:value={overlays.goals[selectedGoal].target} />
-                <span class="field-hint">La barra se llena al llegar a este número.</span>
-              </label>
-            {/if}
-          </div>
-        {:else if selectedId === 'labels'}
-          <label class="field">
-            <span class="muted">Dato a mostrar en OBS</span>
-            <select class="select" bind:value={selectedLabel}>
-              <option value="latest_follower">Último seguidor</option>
-              <option value="latest_sub">Última sub</option>
-              <option value="latest_kicks">Últimos Kicks</option>
-              <option value="top_kicks">Top Kicks</option>
-              <option value="viewers">Viewers</option>
-              <option value="now_playing">Canción actual</option>
-            </select>
-            <span class="field-hint">Cada etiqueta es una fuente de OBS distinta; copiá la URL después de elegir.</span>
-          </label>
         {:else if selectedId === 'alerts'}
           <div class="alerts-link-row">
             <p class="muted">
@@ -705,8 +633,6 @@
               {/if}
             </div>
           </div>
-        {:else if selectedId === 'nowplaying'}
-          <p class="muted">Se actualiza solo con lo que suena en tu PC o con la cola de Música.</p>
         {/if}
 
         <div>
@@ -911,12 +837,6 @@
   .two-cols {
     display: grid;
     grid-template-columns: 1fr 1fr;
-    gap: 10px;
-  }
-
-  .three-cols {
-    display: grid;
-    grid-template-columns: 1fr 1fr 100px;
     gap: 10px;
   }
 

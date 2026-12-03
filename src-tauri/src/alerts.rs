@@ -166,7 +166,6 @@ fn event_label(kind: EventKind) -> &'static str {
         EventKind::Kicks => "Kicks",
         EventKind::Raid => "raid",
         EventKind::Reward => "canje",
-        EventKind::Poll => "encuesta",
         EventKind::MessageDeleted => "mensaje borrado",
         EventKind::ModAction => "acción de moderación",
         EventKind::StreamStatus => "estado del stream",
