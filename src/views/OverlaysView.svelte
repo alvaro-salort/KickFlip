@@ -1,10 +1,13 @@
 ﻿<script lang="ts">
   import { onDestroy, onMount, untrack } from 'svelte';
   import { openUrl } from '@tauri-apps/plugin-opener';
-  import NavIcon from '../components/NavIcon.svelte';  import SaveBadge from '../components/SaveBadge.svelte';
+  import NavIcon from '../components/NavIcon.svelte';
+  import SaveBadge from '../components/SaveBadge.svelte';
   import PreviewState from '../components/PreviewState.svelte';
   import { api } from '../lib/api';
-  import { bindAutosave, createAutosave } from '../lib/autosave.svelte';  import { overlayHealth, checkOverlayServer } from '../lib/overlayHealth.svelte';  import { t } from '../lib/i18n';
+  import { bindAutosave, createAutosave } from '../lib/autosave.svelte';
+  import { overlayHealth, checkOverlayServer } from '../lib/overlayHealth.svelte';
+  import { t } from '../lib/i18n';
   import type { AppConfig, BrbOverlayConfig, OverlaysConfig } from '../lib/types';
 
   type WidgetId = 'scene' | 'alerts' | 'chat' | 'brb';
@@ -64,7 +67,6 @@
   );
   let selectedId = $state<WidgetId>('scene');
   let showUrlDetails = $state(false);
-  let showObsHelp = $state(false);
   let previewKey = $state(0);
   let testing = $state(false);
   let testTimer: ReturnType<typeof setTimeout> | null = null;
@@ -241,20 +243,28 @@
     widgetCards.find((w) => w.id === selectedId) ?? widgetCards[0]
   );
 
-  async function copyUrl(url: string): Promise<void> {
-    try {
-      await navigator.clipboard.writeText(url);      onNotify('URL copiada. Pegala en OBS como fuente de navegador.');
-    } catch (err) {
-      onNotify(String(err), 'error');
-    }
+  type WidgetCard = (typeof widgetCards)[number];
+
+  /**
+   * OBS lee `layer-*` cuando se suelta un enlace sobre la escena: crea la
+   * fuente de navegador con nombre y tamaño correctos, sin pasos a mano.
+   */
+  function obsDragUrl(w: WidgetCard): string {
+    const [width, height] = w.obsSize.split('×');
+    const name = encodeURIComponent(`KickFlip ${w.name}`);
+    return `${w.url}&layer-name=${name}&layer-width=${width}&layer-height=${height}`;
   }
 
-  async function copySize(size: string, part: 'width' | 'height'): Promise<void> {
-    const [width, height] = size.split(/[×x]/).map((value) => value.trim());
-    const value = part === 'width' ? width : height;
+  function onObsDragStart(e: DragEvent, w: WidgetCard): void {
+    const url = obsDragUrl(w);
+    e.dataTransfer?.setData('text/uri-list', url);
+    e.dataTransfer?.setData('text/plain', url);
+  }
+
+  async function copyUrl(w: WidgetCard): Promise<void> {
     try {
-      await navigator.clipboard.writeText(value);
-      onNotify(`${part === 'width' ? 'Ancho' : 'Alto'} copiado: ${value}`);
+      await navigator.clipboard.writeText(w.url);
+      onNotify(`Copiado. En OBS: + → Navegador → pegalo y usá ${w.obsSize}.`);
     } catch (err) {
       onNotify(String(err), 'error');
     }
@@ -323,17 +333,28 @@
       <div class="preview-head">
         <div class="title-with-size">
           <h2>{activeWidget.name}</h2>
-          <span class="size-badge mono">OBS {activeWidget.obsSize}</span>
+          
         </div>
         <div class="inline-row">
+          <a
+            class="btn btn-primary obs-drag"
+            href={obsDragUrl(activeWidget)}
+            draggable="true"
+            ondragstart={(e) => onObsDragStart(e, activeWidget)}
+            onclick={(e) => e.preventDefault()}
+            title="Arrastralo y soltalo sobre la escena de OBS"
+          >
+            <NavIcon name="layers" size={15} />
+            Arrastrá a OBS
+          </a>
           <button
             type="button"
-            class="btn btn-primary"
+            class="btn btn-secondary"
             data-search="widgets-copiar"
-            onclick={() => copyUrl(activeWidget.url)}
+            onclick={() => copyUrl(activeWidget)}
           >
             <NavIcon name="copy" size={15} />
-            Copiar para OBS
+            Copiar enlace
           </button>
           {#if activeWidget.testKind}
             <button
@@ -356,59 +377,11 @@
           </button>
         </div>
       </div>
-      <div class="size-copy-row">
-        <p class="field-hint">
-          En OBS, creá una fuente de <strong>Navegador</strong> y usá exactamente
-          {activeWidget.obsSize} px.
-        </p>
-        <div class="inline-row size-copy-actions">
-          <button
-            type="button"
-            class="btn btn-ghost btn-sm"
-            title="Copiar ancho recomendado"
-            onclick={() => copySize(activeWidget.obsSize, 'width')}
-          >
-            Copiar ancho
-          </button>
-          <button
-            type="button"
-            class="btn btn-ghost btn-sm"
-            title="Copiar alto recomendado"
-            onclick={() => copySize(activeWidget.obsSize, 'height')}
-          >
-            Copiar alto
-          </button>
-        </div>
-      </div>
-
-      <div class="server-line" class:is-ok={previewState === 'ok'} class:is-error={previewState === 'error'}>
-        <span class="server-dot" class:is-ok={previewState === 'ok'} class:is-error={previewState === 'error'}></span>
-        {#if previewState === 'checking'}
-          Comprobando el servidor local…
-        {:else if previewState === 'ok'}
-          Servidor local activo · {overlayHealth.serverLatency} ms
-        {:else}
-          <span>El servidor local no responde. Si el puerto está ocupado, cambialo.</span>
-          <button type="button" class="link-btn" onclick={() => onNavigate('settings')}>Revisar puerto</button>
-        {/if}
-      </div>
-
-      <button
-        type="button"
-        class="advanced-toggle obs-help-toggle"
-        class:is-open={showObsHelp}
-        aria-expanded={showObsHelp}
-        onclick={() => (showObsHelp = !showObsHelp)}
-      >
-        <span class="chev"><NavIcon name="chevronDown" size={16} /></span>
-        <span>¿Cómo lo pego en OBS?</span>
-      </button>
-
-      {#if showObsHelp}
-        <div class="obs-help">
-          <p><strong>1.</strong> En OBS, agregá una fuente con el <strong>+</strong>.</p>
-          <p><strong>2.</strong> Elegí <strong>Navegador</strong>.</p>
-          <p><strong>3.</strong> Pegá la URL que copiaste y poné el tamaño {activeWidget.obsSize}.</p>
+      {#if previewState === 'error'}
+        <div class="server-line is-error">
+          <span class="server-dot is-error"></span>
+          <span>Las escenas no cargan. Cerrá y abrí KickFlip; si sigue igual, cambiá el puerto.</span>
+          <button type="button" class="link-btn" onclick={() => onNavigate('settings')}>Cambiar puerto</button>
         </div>
       {/if}
 
@@ -425,7 +398,7 @@
                 onload={pushBrbPreview}
               ></iframe>
             {/key}
-            <span class="preview-static-tag">Vista previa estática · En OBS corre animado</span>
+            <span class="preview-static-tag">En OBS se ve animado</span>
           {:else}
             <PreviewState {previewState} onRetry={retryPreview} />
           {/if}
@@ -454,7 +427,6 @@
                 <input type="checkbox" bind:checked={overlays.scene.showAlerts} />
                 <span>Mostrar alertas</span>
               </label>
-              <span class="field-hint">Las alertas ocupan toda la escena para que el spray no se recorte.</span>
             </div>
             <label class="field">
               <span class="muted">Posición de las alertas</span>
@@ -462,7 +434,6 @@
                 <option value="top">Arriba</option>
                 <option value="center">Centro</option>
               </select>
-              <span class="field-hint">Los avisos de arriba dejan libre el centro de la escena.</span>
             </label>
           </div>
           <div class="two-cols">
@@ -471,7 +442,6 @@
                 <input type="checkbox" bind:checked={overlays.scene.showChat} />
                 <span>Mostrar chat</span>
               </label>
-              <span class="field-hint">Si lo apagás, el chat sigue cargado pero no se ve.</span>
             </div>
             <label class="field">
               <span class="muted">Esquina del chat</span>
@@ -481,32 +451,26 @@
                 <option value="top-left">Arriba izquierda</option>
                 <option value="top-right">Arriba derecha</option>
               </select>
-              <span class="field-hint">Ubicación del chat dentro de la escena 1920×1080.</span>
             </label>
           </div>
         {:else if selectedId === 'chat'}
           <div class="two-cols">
             <label class="field">
-              <span class="muted">Tema de Chat</span>
+              <span class="muted">Estilo</span>
               <select class="select" bind:value={overlays.chatTheme}>
                 <option value="street">Street Neon</option>
                 <option value="minimal">Minimal Oscuro</option>
                 <option value="compact">Texto flotante</option>
               </select>
-              <span class="field-hint">Cambia el fondo y el estilo de los mensajes en el overlay.</span>
             </label>
             <label class="field">
-              <span class="muted">Tamaño texto (px)</span>
+              <span class="muted">Tamaño de letra</span>
               <input class="input tabular" type="number" min="12" max="28" bind:value={overlays.chatFontSize} />
-              <span class="field-hint">Si el chat se ve chico en OBS, subilo de a 2 px.</span>
             </label>
           </div>
         {:else if selectedId === 'alerts'}
           <div class="alerts-link-row">
-            <p class="muted">
-              «Alertas» decide qué eventos se muestran y con qué sonido; este widget es solo la
-              fuente de OBS que los dibuja. Es la misma alerta, no hace falta agregar otra fuente.
-            </p>
+            <p class="muted">Qué se muestra y con qué sonido se elige en Alertas.</p>
             <button type="button" class="btn btn-secondary" onclick={() => onNavigate('alerts')}>
               Ir a Alertas
             </button>
@@ -514,8 +478,7 @@
         {:else if selectedId === 'brb'}
           <div class="brb-controls">
             <div class="brb-section">
-              <span class="muted">Escena rápida</span>
-              <span class="field-hint">Rellena el título y el subtítulo con un preset; después podés editarlos.</span>
+              <span class="muted">Texto rápido</span>
               <div class="preset-row">
                 {#each BRB_PRESETS as preset (preset.label)}
                   <button
@@ -532,18 +495,17 @@
             <div class="brb-section">
               <label class="switch">
                 <input type="checkbox" bind:checked={overlays.brb.showTitle} />
-                <span>Mostrar título en pantalla</span>
+                <span>Mostrar título</span>
               </label>
 
               {#if overlays.brb.showTitle}
                 <div class="two-cols">
                   <label class="field">
-                    <span class="muted">Título principal</span>
+                    <span class="muted">Título</span>
                     <input class="input" type="text" maxlength="60" bind:value={overlays.brb.title} />
-                    <span class="field-hint">Lo que se lee grande sobre el loop animado.</span>
                   </label>
                   <label class="field">
-                    <span class="muted">Subtítulo opcional</span>
+                    <span class="muted">Subtítulo</span>
                     <input
                       class="input"
                       type="text"
@@ -551,7 +513,6 @@
                       placeholder="Dejalo vacío para ocultarlo"
                       bind:value={overlays.brb.subtitle}
                     />
-                    <span class="field-hint">Una línea extra, por ejemplo «Volvemos en unos minutos».</span>
                   </label>
                 </div>
               {/if}
@@ -595,7 +556,6 @@
                 <input type="checkbox" bind:checked={overlays.brb.countdownEnabled} />
                 <span>Mostrar cuenta regresiva</span>
               </label>
-              <span class="field-hint">Se calcula con la hora de tu PC; Reiniciar la pone en marcha.</span>
 
               {#if overlays.brb.countdownEnabled}
                 <div class="countdown-row">
@@ -610,7 +570,7 @@
                     />
                   </label>
                   <button type="button" class="btn btn-secondary btn-sm" onclick={startBrbCountdown}>
-                    Iniciar / Reiniciar
+                    {overlays.brb.countdownEndsAt > 0 ? 'Reiniciar' : 'Iniciar'}
                   </button>
                   {#if overlays.brb.countdownEndsAt > 0}
                     <button type="button" class="btn btn-ghost btn-sm" onclick={stopBrbCountdown}>
@@ -696,6 +656,15 @@
   .view,
   .widget-list,
   .config-col,
+  .obs-drag {
+    cursor: grab;
+    text-decoration: none;
+  }
+
+  .obs-drag:active {
+    cursor: grabbing;
+  }
+
   .widget-controls {
     display: flex;
     flex-direction: column;
@@ -726,10 +695,6 @@
     margin-top: 2px;
   }
 
-  .server-line.is-ok {
-    color: var(--text-secondary);
-  }
-
   .server-line.is-error {
     color: var(--accent-warn);
   }
@@ -742,10 +707,6 @@
     flex-shrink: 0;
   }
 
-  .server-dot.is-ok {
-    background-color: var(--accent-success);
-  }
-
   .server-dot.is-error {
     background-color: var(--accent-warn);
   }
@@ -756,32 +717,6 @@
     color: var(--secondary);
     text-decoration: underline;
     cursor: pointer;
-  }
-
-  .obs-help-toggle {
-    align-self: flex-start;
-    margin-top: 2px;
-  }
-
-  .obs-help {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    padding: 10px 12px;
-    margin-top: -4px;
-    border-radius: var(--radius-md);
-    background-color: var(--bg-asphalt);
-    border: 1px solid var(--border-subtle);
-    font-size: var(--text-sm);
-    color: var(--text-secondary);
-  }
-
-  .obs-help p {
-    margin: 0;
-  }
-
-  .obs-help strong {
-    color: var(--text-primary);
   }
 
   .widgets-grid {
@@ -837,27 +772,6 @@
     align-items: center;
     gap: 10px;
     flex-wrap: wrap;
-  }
-
-  .size-copy-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    flex-wrap: wrap;
-  }
-
-  .size-copy-actions {
-    flex-shrink: 0;
-  }
-
-  .size-badge {
-    padding: 2px 8px;
-    border-radius: var(--radius-sm);
-    background-color: var(--bg-asphalt);
-    border: 1px solid var(--border-subtle);
-    font-size: 0.75rem;
-    color: var(--text-secondary);
   }
 
   .inline-row {

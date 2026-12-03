@@ -7,7 +7,7 @@ export const es = {
     tts: 'Voz TTS',
     chatbot: 'Chatbot',
     automod: 'Automod',
-    overlays: 'Widgets OBS',
+    overlays: 'OBS',
     music: 'Música',
     settings: 'Ajustes'
   },
@@ -86,7 +86,7 @@ export const es = {
     emptyLog: 'Sin acciones de moderación registradas en esta sesión.'
   },
   overlays: {
-    title: 'Widgets para OBS Studio',
+    title: 'Escenas para OBS',
     subtitle: 'Copiá la URL local en una fuente de navegador de OBS. Todo corre en tu PC.',
     copyUrl: 'Copiar enlace',
     copied: 'Copiado',
