@@ -1,5 +1,38 @@
 # Changelog
 
+## [Sin publicar]
+
+Objetivo: que conectar y usar KickFlip no necesite instrucciones.
+
+### Agregado
+
+- **Un solo botón "Conectar con Kick"**: autoriza la cuenta, encuentra el canal y conecta. Escribir un canal a mano queda como "Solo ver un canal, sin cuenta".
+- **Reconexión al abrir**: la app vuelve a conectarse sola al último canal.
+- **Arrastrar a OBS**: el enlace de la escena se puede soltar sobre OBS, que crea la fuente con nombre y tamaño correctos.
+- **Estado del directo por la API oficial**: con cuenta conectada, en vivo y espectadores no dependen de Cloudflare.
+
+### Corregido
+
+- **Sesión de Kick**: si Kick rechaza la renovación, la app lo muestra y ofrece volver a conectar en vez de fallar en cada comando. Un 401 renueva el token y reintenta.
+- **Login trabado**: si se cerró la pestaña del navegador, se puede volver a abrir sin esperar 10 minutos.
+- **"La autorización venció"** ya no aparece cada vez que vence el token de acceso, que se renueva solo.
+- **Errores entendibles**: en castellano y sin prefijos técnicos.
+
+### Cambiado
+
+- Desconectar pide un segundo clic; si la conexión falla se muestra el motivo y "Reintentar".
+- En vivo: fuera "OAuth" y "Servidor OBS"; OBS solo aparece si las escenas no cargan.
+- Alertas: variables con chips ("+ Usuario", "+ Cantidad"), mínimo solo donde aplica.
+- Chatbot: "Insertar dato" en castellano, intervalo de anuncios a la vista, aviso si falta la cuenta. "Timers" pasa a "Anuncios".
+- Voz: las voces gratis de Microsoft primero; menos textos de ayuda.
+- Navegación: "Voz TTS" → "Voz", "Widgets OBS" → "OBS".
+
+### Eliminado
+
+- La Guía y sus imágenes.
+- Variables `$(song)` y `$(queue)` del chatbot (la música ya no existe).
+- Detección de OBS por WebSocket y el indicador de latencia del servidor local.
+
 ## [1.5.0] - 2026-12-03
 
 Esta versión nace de una decisión: **dejar de sumar features a las apuradas y tener una base estable**. La 1.4.0 acumuló música, automod, metas, etiquetas, sesiones legacy y varias formas de reproducir TTS. Cada cosa nueva multiplicaba los caminos posibles y hacía más difícil saber por qué un comando o una alerta no funcionaba. En la 1.5.0 recortamos todo lo que no fuera TTS, overlays o comandos, y arreglamos primero eso.

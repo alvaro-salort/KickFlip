@@ -40,6 +40,11 @@
     `${overlayBaseUrl}/scene?token=${encodeURIComponent(config.overlayToken)}`
   );
 
+  // OBS crea la fuente con este nombre y tamaño al soltar el enlace.
+  const sceneDragUrl = $derived(
+    `${sceneUrl}&layer-name=KickFlip&layer-width=1920&layer-height=1080`
+  );
+
   async function loadActivity(): Promise<void> {
     try {
       activity = await api.listActivity(40);
@@ -51,7 +56,7 @@
   async function copyScene(): Promise<void> {
     try {
       await navigator.clipboard.writeText(sceneUrl);
-      onNotify('Enlace de la escena copiado');
+      onNotify('Copiado. En OBS: + → Navegador → pegalo y usá 1920×1080.');
     } catch {
       onNotify('No se pudo copiar el enlace', 'error');
     }
@@ -215,9 +220,22 @@
       <button type="button" class="btn btn-secondary" disabled={testing} onclick={() => quickTest('kicks')}>
         Probar Kicks
       </button>
-      <button type="button" class="btn btn-primary" onclick={copyScene}>
-        Copiar escena OBS
-      </button>
+      <a
+        class="btn btn-primary scene-drag"
+        href={sceneDragUrl}
+        draggable="true"
+        ondragstart={(e) => {
+          e.dataTransfer?.setData('text/uri-list', sceneDragUrl);
+          e.dataTransfer?.setData('text/plain', sceneDragUrl);
+        }}
+        onclick={(e) => {
+          e.preventDefault();
+          void copyScene();
+        }}
+        title="Arrastralo a OBS, o hacé clic para copiar el enlace"
+      >
+        Escena para OBS
+      </a>
       <details class="test-menu" bind:this={testMenuEl} bind:open={testMenuOpen}>
         <summary class="btn btn-ghost">
           Más pruebas
@@ -342,6 +360,11 @@
 </section>
 
 <style>
+  .scene-drag {
+    cursor: grab;
+    text-decoration: none;
+  }
+
   .metric-alert {
     background: none;
     border: 0;
