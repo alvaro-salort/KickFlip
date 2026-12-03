@@ -511,9 +511,16 @@
     }, duration);
   }
 
+  function applySceneAlignment(overlays) {
+    if (new URLSearchParams(window.location.search).get('scene') !== '1') return;
+    const pos = overlays?.scene?.alertsPosition === 'top' ? 'top' : 'center';
+    document.body.classList.toggle('scene-alerts-top', pos === 'top');
+  }
+
   connectOverlaySocket('alerts', (msg) => {
     if (msg.type === 'hello' || msg.type === 'config') {
       paused = Boolean(msg.alertsPaused ?? msg.overlays?.alertsPaused);
+      applySceneAlignment(msg.overlays);
       if (paused) stopActiveAlertAudio();
       renderIdleHint();
       if (!paused) nextAlert();

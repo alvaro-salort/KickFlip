@@ -25,6 +25,11 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
+body.scene-alerts-top .stage {
+  align-items: flex-start;
+  padding-top: clamp(40px, 9vh, 110px);
+}
+
 .stage {
   position: relative;
   z-index: 10;

@@ -278,6 +278,26 @@ impl Default for BrbOverlayConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
+pub struct SceneOverlayConfig {
+    pub show_alerts: bool,
+    pub alerts_position: String,
+    pub show_chat: bool,
+    pub chat_position: String,
+}
+
+impl Default for SceneOverlayConfig {
+    fn default() -> Self {
+        Self {
+            show_alerts: true,
+            alerts_position: String::from("top"),
+            show_chat: true,
+            chat_position: String::from("bottom-left"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct OverlaysConfig {
     pub chat_theme: String,
     pub chat_font_size: u8,
@@ -285,6 +305,7 @@ pub struct OverlaysConfig {
     pub chat_fade_seconds: u64,
     pub alerts_paused: bool,
     pub brb: BrbOverlayConfig,
+    pub scene: SceneOverlayConfig,
 }
 
 impl Default for OverlaysConfig {
@@ -296,6 +317,7 @@ impl Default for OverlaysConfig {
             chat_fade_seconds: 0,
             alerts_paused: false,
             brb: BrbOverlayConfig::default(),
+            scene: SceneOverlayConfig::default(),
         }
     }
 }
@@ -602,6 +624,15 @@ fn normalize_config(config: &mut AppConfig) {
         config.overlay_port = DEFAULT_OVERLAY_PORT;
     }
     config.channel_slug = sanitize_channel_slug(&config.channel_slug);
+    if !matches!(config.overlays.scene.alerts_position.as_str(), "top" | "center") {
+        config.overlays.scene.alerts_position = String::from("top");
+    }
+    if !matches!(
+        config.overlays.scene.chat_position.as_str(),
+        "bottom-left" | "bottom-right" | "top-left" | "top-right"
+    ) {
+        config.overlays.scene.chat_position = String::from("bottom-left");
+    }
     config.tts.max_chars = config.tts.max_chars.clamp(20, 500);
     config.tts.min_chars = config.tts.min_chars.clamp(0, 500);
     config.tts.repeat_window_secs = config.tts.repeat_window_secs.clamp(0, 600);

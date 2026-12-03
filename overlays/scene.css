@@ -1,0 +1,54 @@
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+}
+
+.scene-alerts {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  pointer-events: none;
+}
+
+.scene-chat {
+  position: absolute;
+  width: 420px;
+  height: 560px;
+  pointer-events: none;
+}
+
+.scene-chat[data-pos='bottom-left'] {
+  left: 40px;
+  bottom: 40px;
+}
+
+.scene-chat[data-pos='bottom-right'] {
+  right: 40px;
+  bottom: 40px;
+}
+
+.scene-chat[data-pos='top-left'] {
+  left: 40px;
+  top: 40px;
+}
+
+.scene-chat[data-pos='top-right'] {
+  right: 40px;
+  top: 40px;
+}
+
+.scene-chat iframe {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  pointer-events: none;
+}

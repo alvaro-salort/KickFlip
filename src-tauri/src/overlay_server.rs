@@ -206,6 +206,7 @@ pub fn build_router(state: OverlayState) -> Router {
     Router::new()
         .route("/health", get(health_handler))
         .route("/ws", get(ws_handler))
+        .route("/scene", get(serve_scene_html))
         .route("/alerts", get(serve_alerts_html))
         .route("/chat", get(serve_chat_html))
         .route("/brb", get(serve_brb_html))
@@ -342,6 +343,13 @@ async fn handle_ws_client(socket: WebSocket, state: OverlayState, widget: Option
         }
     }
 
+}
+
+async fn serve_scene_html(
+    Query(query): Query<TokenQuery>,
+    State(state): State<OverlayState>,
+) -> Response {
+    serve_overlay_page(&state, &query, "scene.html").await
 }
 
 async fn serve_alerts_html(
@@ -611,6 +619,31 @@ mod tests {
         let allowed = app
             .oneshot(
                 Request::get("/alerts?token=secret_token_123456")
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("resp");
+        assert_eq!(allowed.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn scene_route_requires_token() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("overlays")).expect("dir");
+        std::fs::write(dir.path().join("overlays/scene.html"), "<main>scene</main>").expect("write");
+
+        let app = build_router(test_state(dir.path()));
+        let denied = app
+            .clone()
+            .oneshot(Request::get("/scene").body(Body::empty()).expect("req"))
+            .await
+            .expect("resp");
+        assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+
+        let allowed = app
+            .oneshot(
+                Request::get("/scene?token=secret_token_123456")
                     .body(Body::empty())
                     .expect("req"),
             )

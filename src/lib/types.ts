@@ -187,6 +187,13 @@ export interface BrbOverlayConfig {
   countdownEndsAt: number;
 }
 
+export interface SceneOverlayConfig {
+  showAlerts: boolean;
+  alertsPosition: 'top' | 'center';
+  showChat: boolean;
+  chatPosition: 'bottom-left' | 'bottom-right' | 'top-left' | 'top-right';
+}
+
 export interface OverlaysConfig {
   chatTheme: string;
   chatFontSize: number;
@@ -194,6 +201,7 @@ export interface OverlaysConfig {
   chatFadeSeconds: number;
   alertsPaused: boolean;
   brb: BrbOverlayConfig;
+  scene: SceneOverlayConfig;
 }
 
 export interface AppConfig {

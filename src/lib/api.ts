@@ -191,6 +191,12 @@ function createMockBoot(): AppBootPayload {
         countdownEnabled: false,
         countdownMinutes: 5,
         countdownEndsAt: 0
+      },
+      scene: {
+        showAlerts: true,
+        alertsPosition: 'top',
+        showChat: true,
+        chatPosition: 'bottom-left'
       }
     }
   };
