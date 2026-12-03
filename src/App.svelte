@@ -5,6 +5,7 @@
   import { api, subscribe } from './lib/api';
   import { clearLocalTts, playLocalTts, setLocalTtsMuted } from './lib/ttsPlayer';
   import { guide } from './lib/guide.svelte';
+  import { kickLogin, startKickLogin } from './lib/kickLogin.svelte';
   import { t } from './lib/i18n';
   import logoUrl from './assets/logo.png';
   import bannerUrl from './assets/banner.png';
@@ -125,22 +126,67 @@
     };
   }
 
-  async function handleConnectToggle(): Promise<void> {
-    if (!status) return;
-    if (status.state === 'connected' || status.state === 'connecting' || status.state === 'reconnecting') {
-      try {
-        status = await api.disconnectKick();
-      } catch (err) {
-        notify(String(err), 'error');
-      }
+  // Desconectar pide un segundo clic: en vivo, un clic perdido corta el chat,
+  // las alertas y el chatbot.
+  let confirmingDisconnect = $state(false);
+  let confirmTimer: ReturnType<typeof setTimeout> | null = null;
+
+  async function handleDisconnect(): Promise<void> {
+    if (!confirmingDisconnect) {
+      confirmingDisconnect = true;
+      if (confirmTimer) clearTimeout(confirmTimer);
+      confirmTimer = setTimeout(() => (confirmingDisconnect = false), 3500);
       return;
     }
-    const slug = channelInput.trim();
+    confirmingDisconnect = false;
+    if (confirmTimer) clearTimeout(confirmTimer);
+    try {
+      status = await api.disconnectKick();
+    } catch (err) {
+      notify(String(err), 'error');
+    }
+  }
+
+  // "Solo ver un canal" es para mirar el chat de un canal sin cuenta (o de
+  // otro canal). La vía normal es el botón "Conectar con Kick".
+  let showChannelField = $state(false);
+
+  async function handleWatchChannel(): Promise<void> {
+    const slug = channelInput.trim().replace(/^@/, '');
     if (!slug) {
-      notify('Escribí el nombre de tu canal de Kick.', 'error');
+      notify('Escribí el nombre del canal.', 'error');
       return;
     }
     await connectChannel(slug);
+    if (status?.state !== 'error') showChannelField = false;
+  }
+
+  /** Un solo botón: login → canal de la cuenta → conectado. */
+  async function handleConnectAccount(): Promise<void> {
+    notify('Autorizá KickFlip en el navegador que se abrió.', 'info');
+    try {
+      const result = await startKickLogin();
+      if (!result) return;
+      if (!result.connected) {
+        notify('Kick no devolvió la autorización. Probá de nuevo.', 'error');
+        return;
+      }
+      notify(`Listo, conectado como @${result.userName || result.channelSlug}`);
+      const slug = result.channelSlug || config?.channelSlug || '';
+      if (slug && !channelActive) await connectChannel(slug);
+    } catch (err) {
+      notify(String(err), 'error');
+    }
+  }
+
+  async function handleDisconnectAccount(): Promise<void> {
+    try {
+      await api.disconnectKickOAuth();
+      if (status) status = { ...status, oauthConnected: false, oauthUsername: '' };
+      notify('Cuenta desconectada');
+    } catch (err) {
+      notify(String(err), 'error');
+    }
   }
 
   async function connectChannel(slug: string, quiet = false): Promise<void> {
@@ -162,12 +208,6 @@
     } finally {
       connecting = false;
     }
-  }
-
-  /** Tras el login, si no hay canal conectado, conectar directo al de la cuenta. */
-  function handleOauthLinked(slug: string): void {
-    if (!slug || channelActive) return;
-    void connectChannel(slug);
   }
 
   async function toggleTts(): Promise<void> {
@@ -220,7 +260,9 @@
   function statusLabel(state?: KickStatusSnapshot['state']): string {
     switch (state) {
       case 'connected':
-        return t('topbar.connected');
+        return status?.isLive
+          ? `${t('topbar.live')} · ${status.viewers} ${status.viewers === 1 ? 'espectador' : 'espectadores'}`
+          : t('topbar.connected');
       case 'connecting':
         return t('topbar.connecting');
       case 'reconnecting':
@@ -328,60 +370,116 @@
         <span class="brand-word">KickFlip</span>
       </div>
 
-      <!-- Channel Switcher & Connection Form -->
-      <form
-        class="channel-card"
-        onsubmit={(e) => {
-          e.preventDefault();
-          handleConnectToggle();
-        }}
-      >
-        <div class="channel-top">
-          <div class="channel-avatar">
-            {(status?.channelSlug || channelInput || 'KF').slice(0, 2).toUpperCase()}
-          </div>
-          <div class="channel-status">
-            <span class="channel-name">
-              {status?.channelSlug || 'Sin canal'}
-            </span>
-            <span class="channel-state-line">
-              <span
-                class="state-dot"
-                class:is-on={status?.state === 'connected'}
-                class:is-warn={status?.state === 'connecting' || status?.state === 'reconnecting'}
-                class:is-err={status?.state === 'error'}
-              ></span>
-              <span class="muted">
-                {statusLabel(status?.state)}
-                {#if status?.isLive} · {status.viewers}{/if}
+      <!-- Conexión: un solo botón lleva de cero a conectado. -->
+      <div class="channel-card">
+        {#if status && (channelActive || status.state === 'error')}
+          <div class="channel-top">
+            <div class="channel-avatar">{(status.channelSlug || channelInput || 'KF').slice(0, 2).toUpperCase()}</div>
+            <div class="channel-status">
+              <span class="channel-name">@{status.channelSlug || channelInput}</span>
+              <span class="channel-state-line">
+                <span
+                  class="state-dot"
+                  class:is-live={status.state === 'connected' && status.isLive}
+                  class:is-on={status.state === 'connected' && !status.isLive}
+                  class:is-warn={status.state === 'connecting' || status.state === 'reconnecting'}
+                  class:is-err={status.state === 'error'}
+                ></span>
+                <span class="muted">{statusLabel(status.state)}</span>
               </span>
-            </span>
+            </div>
           </div>
-        </div>
 
-        <div class="channel-input-row">
-          <input
-            class="input channel-input"
-            type="text"
-            bind:value={channelInput}
-            placeholder={t('topbar.channelPlaceholder')}
-            aria-label="Canal de Kick"
-          />
+          {#if status.state === 'reconnecting'}
+            <p class="channel-hint">Kick no responde. Reintentando solo…</p>
+          {:else if status.state === 'error'}
+            <p class="channel-error">{status.errorMessage || 'No se pudo conectar.'}</p>
+            <button
+              type="button"
+              class="btn btn-primary channel-main-btn"
+              disabled={connecting}
+              onclick={() => connectChannel(status?.channelSlug || channelInput)}
+            >
+              {connecting ? 'Conectando…' : 'Reintentar'}
+            </button>
+          {/if}
+
+          {#if channelActive && !status.oauthConnected}
+            <p class="channel-hint">Solo lectura: el chatbot no puede responder.</p>
+            <button type="button" class="btn btn-secondary channel-main-btn" onclick={handleConnectAccount}>
+              {kickLogin.busy ? 'Abrir el navegador de nuevo' : 'Conectar con Kick'}
+            </button>
+          {/if}
+
+          {#if channelActive}
+            <button
+              type="button"
+              class="btn btn-ghost channel-small-btn"
+              class:is-danger={confirmingDisconnect}
+              onclick={handleDisconnect}
+            >
+              {confirmingDisconnect ? 'Tocá de nuevo para desconectar' : 'Desconectar'}
+            </button>
+          {/if}
+        {:else if status?.oauthConnected && (config?.channelSlug || status.oauthUsername)}
+          <div class="channel-top">
+            <div class="channel-avatar">{(config?.channelSlug || status.oauthUsername).slice(0, 2).toUpperCase()}</div>
+            <div class="channel-status">
+              <span class="channel-name">@{config?.channelSlug || status.oauthUsername}</span>
+              <span class="channel-state-line">
+                <span class="state-dot"></span>
+                <span class="muted">{t('topbar.disconnected')}</span>
+              </span>
+            </div>
+          </div>
           <button
-            type="submit"
-            class="btn connect-btn"
-            class:btn-primary={!channelActive}
-            class:btn-secondary={channelActive}
+            type="button"
+            class="btn btn-primary channel-main-btn"
             disabled={connecting}
+            onclick={() => connectChannel(config?.channelSlug || status?.oauthUsername || '')}
           >
-            {channelActive ? t('topbar.disconnect') : t('topbar.connect')}
+            {connecting ? 'Conectando…' : 'Conectar'}
           </button>
-        </div>
-
-        {#if status?.state === 'error' && status.errorMessage}
-          <p class="channel-error">{status.errorMessage}</p>
+        {:else}
+          <button
+            type="button"
+            class="btn btn-primary channel-main-btn channel-hero-btn"
+            disabled={connecting}
+            onclick={handleConnectAccount}
+          >
+            <img class="kick-mark" src={logoUrl} alt="" />
+            {kickLogin.busy ? 'Abrir el navegador de nuevo' : 'Conectar con Kick'}
+          </button>
+          {#if kickLogin.busy}
+            <p class="channel-hint">Autorizá en el navegador y volvé acá.</p>
+          {/if}
         {/if}
-      </form>
+
+        {#if !channelActive}
+          {#if showChannelField}
+            <form
+              class="channel-input-row"
+              onsubmit={(e) => {
+                e.preventDefault();
+                void handleWatchChannel();
+              }}
+            >
+              <input
+                class="input channel-input"
+                type="text"
+                bind:value={channelInput}
+                placeholder={t('topbar.channelPlaceholder')}
+                aria-label="Nombre del canal de Kick"
+              />
+              <button type="submit" class="btn btn-secondary connect-btn" disabled={connecting}>Ver</button>
+            </form>
+          {:else}
+            <button type="button" class="link-btn" onclick={() => (showChannelField = true)}>
+              {status?.oauthConnected || status?.state === 'error' ? 'Ver otro canal' : 'Solo ver un canal, sin cuenta'}
+            </button>
+          {/if}
+        {/if}
+      </div>
 
       <nav class="nav-list" aria-label="Navegación principal">
         {#each navItems as item}
@@ -507,6 +605,7 @@
           {overlayBaseUrl}
           onNotify={notify}
           onNavigate={(tab) => (activeTab = tab)}
+          onConnectAccount={handleConnectAccount}
         />
       {:else if activeTab === 'alerts'}
         <AlertsView {config} onSave={saveAlertsSection} onNotify={notify} />
@@ -534,7 +633,8 @@
             config = c;
             channelInput = c.channelSlug;
           }}
-          onOauthLinked={handleOauthLinked}
+          onConnectAccount={handleConnectAccount}
+          onDisconnectAccount={handleDisconnectAccount}
           onNotify={notify}
         />
       {/if}
@@ -694,6 +794,61 @@
     min-height: 36px;
     padding: 0 10px;
     flex-shrink: 0;
+  }
+
+  .channel-main-btn {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .channel-hero-btn {
+    min-height: 44px;
+    gap: 8px;
+    font-size: var(--text-sm);
+  }
+
+  .kick-mark {
+    width: 18px;
+    height: 18px;
+    object-fit: contain;
+  }
+
+  .channel-small-btn {
+    width: 100%;
+    justify-content: center;
+    min-height: 30px;
+    font-size: 0.78rem;
+    color: var(--text-secondary);
+  }
+
+  .channel-small-btn.is-danger {
+    color: var(--accent-danger);
+    border-color: var(--accent-danger);
+  }
+
+  .channel-hint {
+    margin: 0;
+    font-size: 0.75rem;
+    line-height: 1.35;
+    color: var(--text-secondary);
+  }
+
+  .link-btn {
+    align-self: flex-start;
+    padding: 2px 0;
+    font-size: 0.75rem;
+    color: var(--text-secondary);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .link-btn:hover {
+    color: var(--text-primary);
+  }
+
+  .state-dot.is-live {
+    background-color: var(--accent-danger);
+    box-shadow: 0 0 0 3px rgba(255, 70, 70, 0.18);
   }
 
   .channel-error {

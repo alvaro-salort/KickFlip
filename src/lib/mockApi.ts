@@ -167,7 +167,7 @@ function createMockBoot(): AppBootPayload {
   };
 }
 
-export function browserMock<T>(cmd: string, args?: Record<string, unknown>): T {
+export async function browserMock<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   const boot = createMockBoot();
   if (cmd === 'get_boot_state') return boot as T;
   if (cmd === 'list_activity') return [] as T;
@@ -252,6 +252,19 @@ export function browserMock<T>(cmd: string, args?: Record<string, unknown>): T {
   }
   if (cmd === 'disconnect_kick') {
     return { ...boot.status, state: 'disconnected' } as T;
+  }
+  if (cmd === 'start_kick_oauth') {
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    return {
+      connected: true,
+      expired: false,
+      expiresAt: 0,
+      userName: 'skaterarg',
+      channelSlug: 'skaterarg'
+    } as T;
+  }
+  if (cmd === 'disconnect_kick_oauth' || cmd === 'kick_oauth_status') {
+    return { connected: false, expired: false, expiresAt: 0, userName: '', channelSlug: '' } as T;
   }
   if (cmd === 'validate_fish_key') {
     const key = String(args?.apiKey ?? '').trim();

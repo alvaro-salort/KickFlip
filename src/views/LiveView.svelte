@@ -2,6 +2,7 @@
   import { onDestroy, onMount } from 'svelte';
   import NavIcon from '../components/NavIcon.svelte';
   import { api, subscribe } from '../lib/api';
+  import { kickLogin } from '../lib/kickLogin.svelte';
   import { emoteImageUrl, parseKickEmotes } from '../lib/emotes';
   import { checkOverlayServer, overlayHealth } from '../lib/overlayHealth.svelte';
   import { t } from '../lib/i18n';
@@ -22,9 +23,10 @@
     overlayBaseUrl: string;
     onNotify: (msg: string, kind?: 'success' | 'error' | 'info') => void;
     onNavigate: (tab: 'settings' | 'overlays') => void;
+    onConnectAccount: () => void;
   }
 
-  let { config, events, status, labels, overlayBaseUrl, onNotify, onNavigate }: Props = $props();
+  let { config, events, status, labels, overlayBaseUrl, onNotify, onNavigate, onConnectAccount }: Props = $props();
   let filter = $state<'all' | 'chat' | 'alerts' | 'activity'>('all');
   let chatDraft = $state('');
   let testing = $state(false);
@@ -191,18 +193,6 @@
   <div class="status-bar panel">
     <div class="status-metrics">
       <span class="metric">
-        <span class="muted">OAuth</span>
-        <strong class:is-ok={status.oauthConnected} class:is-bad={!status.oauthConnected}>
-          {status.oauthConnected ? `@${status.oauthUsername}` : 'sin autorizar'}
-        </strong>
-      </span>
-      <span class="metric">
-        <span class="muted">Servidor OBS</span>
-        <strong class:is-ok={overlayHealth.server === 'ok'} class:is-bad={overlayHealth.server === 'error'}>
-          {overlayHealth.server === 'ok' ? 'activo' : overlayHealth.server === 'error' ? 'sin respuesta' : 'comprobando'}
-        </strong>
-      </span>
-      <span class="metric">
         <span class="muted">Espectadores</span>
         <strong class="tabular">{status.isLive ? status.viewers : '—'}</strong>
       </span>
@@ -210,6 +200,12 @@
         <span class="muted">Seguidores</span>
         <strong class="tabular">{Math.max(status.followers, labels.followers)}</strong>
       </span>
+      {#if overlayHealth.server === 'error'}
+        <button type="button" class="metric metric-alert" onclick={() => onNavigate('overlays')}>
+          <span class="muted">OBS</span>
+          <strong class="is-bad">las escenas no cargan</strong>
+        </button>
+      {/if}
     </div>
 
     <div class="quick-actions">
@@ -223,8 +219,8 @@
         Copiar escena OBS
       </button>
       <details class="test-menu" bind:this={testMenuEl} bind:open={testMenuOpen}>
-        <summary class="btn btn-ghost" aria-label="Más pruebas">
-          <NavIcon name="play" size={14} />
+        <summary class="btn btn-ghost">
+          Más pruebas
           <NavIcon name="chevronDown" size={14} />
         </summary>
         <div class="test-menu-list">
@@ -336,9 +332,9 @@
       </form>
     {:else}
       <div class="composer-locked row-divider">
-        <span class="muted">Conectá tu cuenta para escribir en el chat.</span>
-        <button type="button" class="btn btn-secondary" onclick={() => onNavigate('settings')}>
-          Ir a Ajustes
+        <span class="muted">Para escribir en el chat, conectá tu cuenta.</span>
+        <button type="button" class="btn btn-primary" onclick={onConnectAccount}>
+          {kickLogin.busy ? 'Abrir el navegador de nuevo' : 'Conectar con Kick'}
         </button>
       </div>
     {/if}
@@ -346,6 +342,14 @@
 </section>
 
 <style>
+  .metric-alert {
+    background: none;
+    border: 0;
+    padding: 0;
+    cursor: pointer;
+    text-align: left;
+  }
+
   .view {
     display: flex;
     flex-direction: column;
@@ -387,10 +391,6 @@
     flex-direction: column;
     gap: 2px;
     font-size: var(--text-sm);
-  }
-
-  .metric strong.is-ok {
-    color: var(--accent-success, #53fc18);
   }
 
   .metric strong.is-bad {

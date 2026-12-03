@@ -1,11 +1,13 @@
 ﻿<script lang="ts">
   import { onMount, untrack } from 'svelte';
   import { save as saveDialog } from '@tauri-apps/plugin-dialog';
-  import NavIcon from '../components/NavIcon.svelte';  import { api } from '../lib/api';
-  import { checkOverlayServer, overlayHealth, probeObs } from '../lib/overlayHealth.svelte';  import { t } from '../lib/i18n';
+  import NavIcon from '../components/NavIcon.svelte';
+  import { api } from '../lib/api';
+  import { kickLogin } from '../lib/kickLogin.svelte';
+  import { checkOverlayServer, overlayHealth, probeObs } from '../lib/overlayHealth.svelte';
+  import { t } from '../lib/i18n';
   import type {
     AppConfig,
-    KickOAuthStatus,
     KickStatusSnapshot,
     UpdateAvailableEvent,
     UpdateCheckResult
@@ -19,7 +21,8 @@
     onUpdateStatus: (next: KickStatusSnapshot) => void;
     onUpdateAvailable: (ev: UpdateAvailableEvent) => void;
     onConfigImported: (next: AppConfig) => void;
-    onOauthLinked: (channelSlug: string) => void;
+    onConnectAccount: () => void;
+    onDisconnectAccount: () => void;
     onNotify: (msg: string, kind?: 'success' | 'error' | 'info') => void;
   }
 
@@ -31,7 +34,8 @@
     onUpdateStatus,
     onUpdateAvailable,
     onConfigImported,
-    onOauthLinked,
+    onConnectAccount,
+    onDisconnectAccount,
     onNotify
   }: Props = $props();
   let draft = $state<AppConfig>(untrack(() => $state.snapshot(config)));
@@ -42,38 +46,13 @@
   let saving = $state(false);
   let savedFlash = $state(false);
   let updateFound = $state<UpdateCheckResult | null>(null);
-  let oauth = $state<KickOAuthStatus>({
-    connected: false,
-    expired: false,
-    expiresAt: 0,
-    userName: '',
-    channelSlug: ''
-  });
-  let oauthBusy = $state(false);
   let probing = $state(false);
 
   const overlayUrl = $derived(overlayBaseUrl);
 
   const dirty = $derived(draft.overlayPort !== config.overlayPort);
 
-  async function refreshOauth(): Promise<void> {
-    try {
-      const next = await api.kickOAuthStatus();
-      if (next) oauth = next;
-    } catch {
-      // Sin backend (dev web) no hay estado que mostrar.
-    }
-  }
-
-  // Si el backend pierde la sesión (refresh rechazado), reflejarlo acá también.
-  $effect(() => {
-    if (!status.oauthConnected && untrack(() => oauth.connected) && !oauthBusy) {
-      void refreshOauth();
-    }
-  });
-
   onMount(() => {
-    void refreshOauth();
     void checkOverlayServer(overlayBaseUrl);
   });
 
@@ -83,43 +62,6 @@
     await checkOverlayServer(overlayUrl);
     await probeObs();
     probing = false;
-  }
-
-  // Cada clic abre un intento nuevo y el backend cancela el anterior: si el
-  // streamer cerró la pestaña sin querer, puede volver a abrirla sin esperar.
-  let oauthAttempt = 0;
-
-  async function connectOauth(): Promise<void> {
-    const attempt = ++oauthAttempt;
-    oauthBusy = true;
-    onNotify('Terminá la autorización en el navegador…', 'info');
-    try {
-      const next = await api.startKickOAuth();
-      if (attempt !== oauthAttempt) return;
-      if (next) oauth = next;
-      if (oauth.connected) {
-        onNotify('Cuenta conectada con Kick');
-        onOauthLinked(oauth.channelSlug);
-      } else {
-        onNotify('Kick no devolvió la autorización', 'error');
-      }
-    } catch (err) {
-      // El intento viejo termina con error al ser reemplazado: no es un fallo.
-      if (attempt !== oauthAttempt) return;
-      onNotify(String(err), 'error');
-    } finally {
-      if (attempt === oauthAttempt) oauthBusy = false;
-    }
-  }
-
-  async function disconnectOauth(): Promise<void> {
-    try {
-      const next = await api.disconnectKickOAuth();
-      if (next) oauth = next;
-      onNotify('Autorización de Kick eliminada');
-    } catch (err) {
-      onNotify(String(err), 'error');
-    }
   }
 
   let updateNote = $state('');
@@ -249,41 +191,30 @@
 
   <div class="grid-two" class:is-expanded={showAdvanced}>
     <div class="panel stack" data-search="ajustes-cuenta">
-      <h2>Cuentas de Kick</h2>
+      <h2>Cuenta de Kick</h2>
 
       <div class="session-box is-primary">
         <div>
-          <strong>Conectá tu canal</strong>
-          <div class="muted">
-            {#if oauth.connected && !oauth.expired}
-              Autorizado{oauth.userName ? ` como @${oauth.userName}` : ''}. Se renueva solo.
-            {:else if oauth.connected}
-              La autorización venció. Volvé a conectar.
-            {:else}
-              Es la forma recomendada: se abre el navegador una vez.
-            {/if}
-          </div>
-        </div>
-        <div class="inline-row">
-          <button
-            type="button"
-            class="btn btn-primary"
-            onclick={connectOauth}
-            title={oauthBusy ? 'Abre de nuevo la página de Kick en el navegador' : undefined}
-          >
-            {oauthBusy ? 'Abrir el navegador de nuevo' : oauth.connected ? 'Volver a conectar' : 'Conectar con Kick'}
-          </button>
-          {#if oauth.connected}
-            <button type="button" class="btn btn-danger" onclick={disconnectOauth}>Quitar</button>
+          {#if status.oauthConnected}
+            <strong>@{status.oauthUsername || status.channelSlug}</strong>
+            <div class="muted">Conectada</div>
+          {:else}
+            <strong>Sin cuenta</strong>
+            <div class="muted">Sin cuenta el chatbot no puede responder.</div>
           {/if}
         </div>
-      </div>
-
-      <div class="session-current">
-        <span class="muted">Sesión principal:</span>
-        <strong>
-          {status.oauthConnected ? `@${status.oauthUsername} (OAuth)` : 'sin iniciar sesión'}
-        </strong>
+        <div class="inline-row">
+          <button type="button" class="btn btn-primary" onclick={onConnectAccount}>
+            {kickLogin.busy
+              ? 'Abrir el navegador de nuevo'
+              : status.oauthConnected
+                ? 'Volver a conectar'
+                : 'Conectar con Kick'}
+          </button>
+          {#if status.oauthConnected}
+            <button type="button" class="btn btn-danger" onclick={onDisconnectAccount}>Desconectar cuenta</button>
+          {/if}
+        </div>
       </div>
     </div>
 
@@ -496,14 +427,6 @@
   .session-box.is-primary {
     border-color: rgba(83, 252, 24, 0.32);
     background-color: var(--bg-asphalt);
-  }
-
-  .session-current {
-    display: flex;
-    align-items: baseline;
-    gap: 6px;
-    flex-wrap: wrap;
-    font-size: var(--text-sm);
   }
 
   .inline-row {
