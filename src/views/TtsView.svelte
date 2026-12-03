@@ -1,7 +1,8 @@
 ﻿<script lang="ts">
   import { onDestroy, onMount, untrack } from 'svelte';
   import { openUrl } from '@tauri-apps/plugin-opener';
-  import NavIcon from '../components/NavIcon.svelte';  import SaveBadge from '../components/SaveBadge.svelte';
+  import NavIcon from '../components/NavIcon.svelte';
+  import SaveBadge from '../components/SaveBadge.svelte';
   import { api } from '../lib/api';
   import { bindAutosave, createAutosave } from '../lib/autosave.svelte';
   import { t } from '../lib/i18n';
@@ -144,7 +145,8 @@
         finishVoiceTest();
         return;
       }
-      await api.testTtsVoice(testText);      onNotify('Prueba de voz enviada');
+      await api.testTtsVoice(testText);
+      onNotify('Prueba de voz enviada');
     } catch (err) {
       finishVoiceTest();
       onNotify(String(err), 'error');
@@ -153,7 +155,8 @@
 
   function selectVoice(id: string): void {
     if (tts.provider === 'fishAudio') tts.fishVoiceId = id;
-    else if (tts.provider === 'edgeNeural') tts.edgeVoiceId = id;    saver.schedule();
+    else if (tts.provider === 'edgeNeural') tts.edgeVoiceId = id;
+    saver.schedule();
   }
 
   function playVoice(id: string): void {
@@ -197,21 +200,15 @@
             {tts.enabled ? 'Activa' : 'Apagada'}
           </span>
         </div>
-        <p class="field-hint">
-          Si lo apagás, el chat y las alertas no se leen. Los sonidos de alerta siguen funcionando.
-        </p>
 
         <label class="field" data-search="voz-voz">
           <span class="muted label-with-help">
             Voz
                       </span>
           <select class="select" bind:value={tts.provider as TtsProvider} onchange={loadVoices}>
-            <option value="fishAudio">{t('tts.providerFish')}</option>
             <option value="edgeNeural">{t('tts.providerEdge')}</option>
+            <option value="fishAudio">{t('tts.providerFish')}</option>
           </select>
-          <span class="field-hint">
-            Edge es la opción más estable y no pide cuenta. Fish Audio permite clonar voces con tu clave.
-          </span>
         </label>
 
         {#if tts.provider === 'fishAudio'}
@@ -237,9 +234,6 @@
             {#if keyMessage}
               <span class="muted">{keyMessage}</span>
             {/if}
-            <span class="field-hint">
-              La clave se guarda solo en tu PC y se usa para pedir el audio a Fish Audio.
-            </span>
           </div>
         {/if}
 
@@ -251,28 +245,22 @@
             <option value="kicksMin">Solo desde cierta cantidad de Kicks</option>
             <option value="rewardMatch">Solo canjes de puntos</option>
           </select>
-          <span class="field-hint">
-            Elegí si querés leer todo el chat o limitarlo a un comando, a los que donaron Kicks o a un canje.
-          </span>
         </label>
 
         {#if tts.triggerMode === 'commandOnly'}
           <label class="field">
             <span class="muted">Comando</span>
             <input class="input" type="text" bind:value={tts.commandPrefix} />
-            <span class="field-hint">El mensaje debe empezar con este texto, por ejemplo «!tts hola».</span>
           </label>
         {:else if tts.triggerMode === 'kicksMin'}
           <label class="field">
             <span class="muted">Mínimo de Kicks</span>
             <input class="input tabular" type="number" min="1" bind:value={tts.minKicks} />
-            <span class="field-hint">Solo se leen los mensajes de quienes hayan enviado al menos esta cantidad.</span>
           </label>
         {:else if tts.triggerMode === 'rewardMatch'}
           <label class="field">
-            <span class="muted">Nombre de la recompensa</span>
+            <span class="muted">Canje (vacío o * = todos)</span>
             <input class="input" type="text" bind:value={tts.rewardMatch} />
-            <span class="field-hint">Coincide con el nombre del canje; podés usar * como comodín.</span>
           </label>
         {/if}
 
@@ -314,7 +302,7 @@
               aria-expanded={showAdvanced}
             >
               <span class="chev"><NavIcon name="chevronDown" size={16} /></span>
-              <span>Más opciones de voz</span>
+              <span>Más opciones</span>
             </button>
 
             {#if showAdvanced}
@@ -331,28 +319,21 @@
                     </select>
                   </label>
 
-                  <div class="field">
-                    <span class="muted">Dónde suena</span>
-                    <span class="field-hint">
-                      Siempre en esta PC, una sola vez. En OBS capturá el audio de escritorio o el de la app.
-                    </span>
-                  </div>
                 </div>
 
                 <div class="two-cols">
                   <div class="field">
                     <label class="switch">
                       <input type="checkbox" bind:checked={tts.readUsername} />
-                      <span>Decir quién lo escribió</span>
+                      <span>Decir el nombre de quien escribe</span>
                     </label>
-                    <span class="field-hint">Antes del mensaje dice el nombre de quien escribe.</span>
                   </div>
                   <div class="field">
                     <label class="switch">
                       <input type="checkbox" bind:checked={tts.antiSpam} />
                       <span>Filtrar spam</span>
                     </label>
-                    <span class="field-hint">Descarta URLs, mayúsculas excesivas y texto repetido.</span>
+                    <span class="field-hint">Saltea links, mayúsculas y repetidos.</span>
                   </div>
                 </div>
 
@@ -360,23 +341,20 @@
                   <label class="field">
                     <span class="muted">Máximo de caracteres</span>
                     <input class="input tabular" type="number" min="20" max="500" bind:value={tts.maxChars} />
-                    <span class="field-hint">Los mensajes más largos se cortan para no atrasar la cola.</span>
                   </label>
                   <label class="field">
-                    <span class="muted">Tamaño máximo de la cola</span>
+                    <span class="muted">Mensajes en espera (máx.)</span>
                     <input class="input tabular" type="number" min="1" max="50" bind:value={tts.maxQueueSize} />
-                    <span class="field-hint">Cuántos mensajes pueden esperar turno antes de descartar los viejos.</span>
                   </label>
                 </div>
 
                 <div class="two-cols">
                   <label class="field">
-                    <span class="muted">Longitud mínima (0 = todas)</span>
+                    <span class="muted">Mínimo de caracteres</span>
                     <input class="input tabular" type="number" min="0" max="500" bind:value={tts.minChars} />
-                    <span class="field-hint">Ignora mensajes más cortos que esto, por ejemplo «xd».</span>
                   </label>
                   <label class="field">
-                    <span class="muted">No repetir durante (segundos)</span>
+                    <span class="muted">No repetir el mismo texto (seg.)</span>
                     <input
                       class="input tabular"
                       type="number"
@@ -384,7 +362,6 @@
                       max="600"
                       bind:value={tts.repeatWindowSecs}
                     />
-                    <span class="field-hint">Si el mismo texto se repite dentro de esta ventana, se lee una sola vez.</span>
                   </label>
                 </div>
 
@@ -395,13 +372,8 @@
                     <option value="cue">Decir «emote»</option>
                     <option value="read">Leer su nombre</option>
                   </select>
-                  <span class="field-hint">Define qué hace la voz cuando el mensaje trae emotes o emojis.</span>
                 </label>
 
-                <p class="muted tts-headphones-hint">
-                  Si no usás auriculares, bajá el volumen de la fuente del overlay en el mezclador
-                  de OBS: el micrófono capta el TTS de los parlantes y se escucha doble.
-                </p>
               </div>
             {/if}
           </div>
@@ -419,7 +391,7 @@
 
     <div class="panel">
       <div class="list-head">
-        <h2>Catálogo de voces</h2>
+        <h2>Voces</h2>
         <div class="inline-row">
           <input
             class="input"
@@ -459,7 +431,7 @@
       </ul>
 
       <div class="row-divider queue-head">
-        <h3>Cola en vivo ({ttsStatus.queue.length})</h3>
+        <h3>En espera ({ttsStatus.queue.length})</h3>
         <div class="inline-row">
           <button
             type="button"
@@ -481,7 +453,7 @@
       </div>
 
       {#if ttsStatus.queue.length === 0}
-        <p class="muted queue-empty">No hay mensajes esperando para leerse.</p>
+        <p class="muted queue-empty">Nada en espera.</p>
       {:else}
         <ul class="queue-list">
           {#each ttsStatus.queue as item (item.id)}
@@ -600,12 +572,6 @@
     color: var(--text-muted);
     margin-top: 2px;
     line-height: 1.4;
-  }
-
-  .tts-headphones-hint {
-    font-size: 0.72rem;
-    line-height: 1.45;
-    margin: 0;
   }
 
   .provider-line {

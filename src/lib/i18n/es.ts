@@ -4,7 +4,7 @@ export const es = {
     home: 'Inicio',
     live: 'En vivo',
     alerts: 'Alertas',
-    tts: 'Voz TTS',
+    tts: 'Voz',
     chatbot: 'Chatbot',
     automod: 'Automod',
     overlays: 'OBS',
@@ -54,15 +54,15 @@ export const es = {
     uploadMedia: 'Subir'
   },
   tts: {
-    title: 'Lectura de voz (TTS)',
+    title: 'Voz',
     subtitle: 'Voces neuronales gratuitas con Edge TTS sin clave y voces IA con Fish Audio.',
-    providerEdge: 'Edge Neural (gratis sin clave)',
-    providerFish: 'Fish Audio (gratis con API key)',
+    providerEdge: 'Voces gratis de Microsoft',
+    providerFish: 'Fish Audio (necesita clave)',
     providerWebSpeech: 'Voz del sistema',
     testVoice: 'Probar voz',
     skip: 'Saltar actual',
     clearQueue: 'Vaciar cola',
-    apiKeyLabel: 'API Key gratuita de Fish Audio',
+    apiKeyLabel: 'Clave de Fish Audio',
     validateKey: 'Validar clave',
     searchVoices: 'Buscar voces...'
   },
