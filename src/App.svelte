@@ -2,7 +2,6 @@
   import { onMount, onDestroy, tick } from 'svelte';
   import NavIcon, { type IconName } from './components/NavIcon.svelte';
   import GuideDrawer from './components/GuideDrawer.svelte';
-  import Onboarding from './components/Onboarding.svelte';
   import { api, subscribe } from './lib/api';
   import { guide } from './lib/guide.svelte';
   import { t } from './lib/i18n';
@@ -72,7 +71,6 @@
   let searchOpen = $state(false);
   let searchActive = $state(0);
   let connecting = $state(false);
-  let showOnboarding = $state(false);
   let toastMessage = $state('');
   let toastKind = $state<'success' | 'error' | 'info'>('success');
   let pendingUpdate = $state<UpdateAvailableEvent | null>(null);
@@ -283,15 +281,6 @@
     }
   }
 
-  function closeOnboarding(): void {
-    showOnboarding = false;
-    try {
-      localStorage.setItem('kickflip.onboarding.v1', '1');
-    } catch {
-      // Sin almacenamiento: se vuelve a mostrar la próxima vez.
-    }
-  }
-
   async function gotoSearchEntry(entry: SearchEntry): Promise<void> {
     activeTab = entry.page;
     searchQuery = '';
@@ -485,14 +474,6 @@
       modLogs = initial.modLogs;
       labels = initial.labels;
       overlayBaseUrl = initial.overlayBaseUrl;
-
-      try {
-        const onboardingDone = localStorage.getItem('kickflip.onboarding.v1');
-        const hasActivity = localStorage.getItem('kickflip.checklist.v1');
-        showOnboarding = !onboardingDone && !hasActivity;
-      } catch {
-        // Sin almacenamiento no mostramos el onboarding para no repetirlo siempre.
-      }
 
       const subs = await Promise.all([
         subscribe('kickflip:status', (payload) => {
@@ -879,18 +860,6 @@
 </div>
 
 <GuideDrawer onNavigate={navigateTo} />
-
-{#if showOnboarding && config}
-  <Onboarding
-    {config}
-    onClose={closeOnboarding}
-    onNavigate={navigateTo}
-    onApply={async (next) => {
-      const ok = await saveConfig(next);
-      if (!ok) throw new Error('No se pudo guardar la configuración');
-    }}
-  />
-{/if}
 
 <style>
   .shell {
