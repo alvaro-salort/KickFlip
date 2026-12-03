@@ -822,6 +822,47 @@ mod tests {
         assert_eq!(cfg.tts.volume, 0.9);
     }
 
+    #[tokio::test]
+    async fn saving_one_section_does_not_reset_the_others() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let paths = AppPaths::from_root(dir.path()).expect("paths");
+        let store = ConfigStore::load(paths.clone()).expect("load");
+
+        store
+            .update(|cfg| {
+                cfg.channel_slug = String::from("canal-fijo");
+                cfg.overlays.chat_font_size = 21;
+                cfg.tts.edge_voice_id = String::from("voz-fija");
+            })
+            .await
+            .expect("seed");
+        let before = store.snapshot().await;
+
+        // Guardar solo alertas no debe tocar TTS, chatbot ni overlays.
+        store
+            .update(|cfg| cfg.alerts.clear())
+            .await
+            .expect("alerts");
+        let after_alerts = store.snapshot().await;
+        assert!(after_alerts.alerts.is_empty());
+        assert_eq!(after_alerts.tts.edge_voice_id, before.tts.edge_voice_id);
+        assert_eq!(after_alerts.chatbot.commands.len(), before.chatbot.commands.len());
+        assert_eq!(after_alerts.overlays.chat_font_size, 21);
+        assert_eq!(after_alerts.channel_slug, "canal-fijo");
+
+        // Guardar solo TTS no debe reponer las alertas ni cambiar el tema.
+        let mut tts = after_alerts.tts.clone();
+        tts.volume = 0.25;
+        store
+            .update(|cfg| cfg.tts = tts.clone())
+            .await
+            .expect("tts");
+        let after_tts = store.snapshot().await;
+        assert_eq!(after_tts.tts.volume, 0.25);
+        assert!(after_tts.alerts.is_empty());
+        assert_eq!(after_tts.overlays.chat_font_size, 21);
+    }
+
     #[test]
     fn normalize_caps_tts_queue_and_prefixes_chat_commands() {
         let mut cfg = AppConfig::default();

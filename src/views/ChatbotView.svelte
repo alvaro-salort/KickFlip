@@ -162,17 +162,11 @@
   async function save(): Promise<boolean> {
     const latest = $state.snapshot(config);
     const snap = $state.snapshot(chatbot);
-    const latestCounters = new Map(
-      latest.chatbot.commands.map((cmd) => [cmd.id, cmd.counter])
-    );
     snap.commands = snap.commands.map((cmd) => ({
       ...cmd,
       globalCooldownSecs: Math.max(0, Math.round(Number(cmd.globalCooldownSecs) || 0)),
       userCooldownSecs: Math.max(0, Math.round(Number(cmd.userCooldownSecs) || 0)),
-      counter: Math.max(
-        Math.round(Number(cmd.counter) || 0),
-        latestCounters.get(cmd.id) ?? 0
-      )
+      counter: Math.max(0, Math.round(Number(cmd.counter) || 0))
     }));
     snap.timers = snap.timers.map((tm) => ({
       ...tm,

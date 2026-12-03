@@ -94,7 +94,11 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_boot_state,
-            save_config,
+            save_alerts,
+            save_tts,
+            save_chatbot,
+            save_overlays,
+            save_network,
             connect_kick,
             disconnect_kick,
             start_kick_oauth,
@@ -744,13 +748,19 @@ async fn get_boot_state(state: State<'_, Arc<AppRuntime>>) -> Result<AppBootPayl
     })
 }
 
-#[tauri::command]
-async fn save_config(
-    app: AppHandle,
-    next: AppConfig,
-    state: State<'_, Arc<AppRuntime>>,
-) -> Result<AppConfig, String> {
-    let saved = state.config_store.replace(next).await.map_err(String::from)?;
+async fn persist_section<F>(
+    app: &AppHandle,
+    state: &Arc<AppRuntime>,
+    mutate: F,
+) -> Result<AppConfig, String>
+where
+    F: FnOnce(&mut AppConfig),
+{
+    let saved = state
+        .config_store
+        .update(mutate)
+        .await
+        .map_err(String::from)?;
     {
         let ov = state.overlay.lock().await;
         ov.sync_token(saved.overlay_token.clone()).await;
@@ -758,6 +768,82 @@ async fn save_config(
     }
     let _ = app.emit("kickflip:config", &saved);
     Ok(saved)
+}
+
+#[tauri::command]
+async fn save_alerts(
+    app: AppHandle,
+    alerts: Vec<config::AlertRule>,
+    state: State<'_, Arc<AppRuntime>>,
+) -> Result<AppConfig, String> {
+    let rt = Arc::clone(state.inner());
+    persist_section(&app, &rt, |draft| draft.alerts = alerts).await
+}
+
+#[tauri::command]
+async fn save_tts(
+    app: AppHandle,
+    tts: config::TtsConfig,
+    state: State<'_, Arc<AppRuntime>>,
+) -> Result<AppConfig, String> {
+    let rt = Arc::clone(state.inner());
+    persist_section(&app, &rt, |draft| draft.tts = tts).await
+}
+
+#[tauri::command]
+async fn save_chatbot(
+    app: AppHandle,
+    chatbot: config::ChatbotConfig,
+    state: State<'_, Arc<AppRuntime>>,
+) -> Result<AppConfig, String> {
+    let rt = Arc::clone(state.inner());
+    let saved = persist_section(&app, &rt, move |draft| {
+        // Nunca bajar el contador: el backend incrementó mientras la vista
+        // tenía una copia vieja.
+        let previous: HashMap<String, u64> = draft
+            .chatbot
+            .commands
+            .iter()
+            .map(|cmd| (cmd.id.clone(), cmd.counter))
+            .collect();
+        draft.chatbot = chatbot;
+        for cmd in &mut draft.chatbot.commands {
+            if let Some(prev) = previous.get(&cmd.id) {
+                cmd.counter = cmd.counter.max(*prev);
+            }
+        }
+    })
+    .await?;
+    Ok(saved)
+}
+
+#[tauri::command]
+async fn save_overlays(
+    app: AppHandle,
+    overlays: config::OverlaysConfig,
+    state: State<'_, Arc<AppRuntime>>,
+) -> Result<AppConfig, String> {
+    let rt = Arc::clone(state.inner());
+    persist_section(&app, &rt, |draft| draft.overlays = overlays).await
+}
+
+#[tauri::command]
+async fn save_network(
+    app: AppHandle,
+    overlay_port: u16,
+    overlay_token: String,
+    state: State<'_, Arc<AppRuntime>>,
+) -> Result<AppConfig, String> {
+    let rt = Arc::clone(state.inner());
+    let port = overlay_port.clamp(1024, 65530);
+    persist_section(&app, &rt, move |draft| {
+        draft.overlay_port = port;
+        let token = overlay_token.trim();
+        if token.len() >= 16 {
+            draft.overlay_token = token.to_string();
+        }
+    })
+    .await
 }
 
 #[tauri::command]

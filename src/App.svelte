@@ -97,16 +97,26 @@
     }, kind === 'error' ? 4200 : 2400);
   }
 
-  async function saveConfig(next: AppConfig): Promise<boolean> {
+  async function persistSection(pending: Promise<AppConfig>): Promise<boolean> {
     try {
-      const saved = await api.saveConfig(next);
-      config = saved;
+      config = await pending;
       return true;
     } catch (err) {
       notify(String(err), 'error');
       return false;
     }
   }
+
+  const saveAlertsSection = (next: AppConfig): Promise<boolean> =>
+    persistSection(api.saveAlerts(next.alerts));
+  const saveTtsSection = (next: AppConfig): Promise<boolean> =>
+    persistSection(api.saveTts(next.tts));
+  const saveChatbotSection = (next: AppConfig): Promise<boolean> =>
+    persistSection(api.saveChatbot(next.chatbot));
+  const saveOverlaysSection = (next: AppConfig): Promise<boolean> =>
+    persistSection(api.saveOverlays(next.overlays));
+  const saveNetworkSection = (next: AppConfig): Promise<boolean> =>
+    persistSection(api.saveNetwork(next.overlayPort, next.overlayToken));
 
   function resetChannelSession(): void {
     events = [];
@@ -161,7 +171,7 @@
     if (ttsOn) {
       clearLocalTts();
       const snap = $state.snapshot(config);
-      await saveConfig({ ...snap, tts: { ...snap.tts, enabled: false } });
+      await saveTtsSection({ ...snap, tts: { ...snap.tts, enabled: false } });
       return;
     }
     if (ttsStatus.muted) {
@@ -173,14 +183,14 @@
     }
     if (!config.tts.enabled) {
       const snap = $state.snapshot(config);
-      await saveConfig({ ...snap, tts: { ...snap.tts, enabled: true } });
+      await saveTtsSection({ ...snap, tts: { ...snap.tts, enabled: true } });
     }
   }
 
   async function togglePauseAlerts(): Promise<void> {
     if (!config) return;
     const snap = $state.snapshot(config);
-    await saveConfig({
+    await saveOverlaysSection({
       ...snap,
       overlays: {
         ...snap.overlays,
@@ -597,16 +607,16 @@
       {:else if activeTab === 'live'}
         <LiveView {events} {status} onNotify={notify} onNavigate={(tab) => (activeTab = tab)} />
       {:else if activeTab === 'alerts'}
-        <AlertsView {config} onSave={saveConfig} onNotify={notify} />
+        <AlertsView {config} onSave={saveAlertsSection} onNotify={notify} />
       {:else if activeTab === 'tts'}
-        <TtsView {config} {ttsStatus} onSave={saveConfig} onNotify={notify} />
+        <TtsView {config} {ttsStatus} onSave={saveTtsSection} onNotify={notify} />
       {:else if activeTab === 'chatbot'}
-        <ChatbotView {config} onSave={saveConfig} onNotify={notify} />
+        <ChatbotView {config} onSave={saveChatbotSection} onNotify={notify} />
       {:else if activeTab === 'overlays'}
         <OverlaysView
           {config}
           {overlayBaseUrl}
-          onSave={saveConfig}
+          onSave={saveOverlaysSection}
           onNotify={notify}
           onNavigate={(tab) => (activeTab = tab)}
         />
@@ -615,7 +625,7 @@
           {config}
           {status}
           {overlayBaseUrl}
-          onSave={saveConfig}
+          onSave={saveNetworkSection}
           onUpdateStatus={(s) => (status = s)}
           onUpdateAvailable={(u) => (pendingUpdate = u)}
           onConfigImported={(c) => {
